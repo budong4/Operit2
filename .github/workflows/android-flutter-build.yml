@@ -111,11 +111,30 @@ jobs:
         shell: pwsh
         run: fvm install --skip-pub-get
 
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          choco install llvm --no-progress --limit-output --yes
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Ensure Android SDK CMake 3.22.1
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if ($sdk -and -not (Test-Path "$sdk\cmake\3.22.1\bin\cmake.exe")) {
+            $sdkmanager = Get-ChildItem "$sdk\cmdline-tools\*\bin\sdkmanager.bat" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($sdkmanager) {
+              "y" | & $sdkmanager.FullName "cmake;3.22.1"
+            }
+          }
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,wasm32-unknown-unknown
 
       - name: Prepare Android bindgen libclang
         shell: pwsh
