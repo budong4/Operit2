@@ -36,6 +36,12 @@ test('both entry points open one system overlay only after user authorization', 
     route: screen.route, fill: true, backgroundBlur: true, state: { assistantWindow: true },
   }]);
   assert.deepEqual(calls[3], calls[2]);
+
+  await entries.system_assistant.action({ eventPayload: { surface: 'system_assistant' } });
+  assert.deepEqual(calls[4], ['assistant', {
+    route: screen.route, fill: true, backgroundBlur: true,
+    state: { assistantWindow: true, autoListen: true, startHalf: true },
+  }]);
 });
 
 /** Exercises the assistant session with pending recording and speech callbacks. */

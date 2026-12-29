@@ -45,6 +45,8 @@ function permission(ctx: ComposeDslContext): ComposeNode {
 export default function screen(ctx: ComposeDslContext): ComposeNode {
   const [inside] = ctx.useState("assistantWindow", false);
   if (!inside) return permission(ctx);
+  const [autoListen] = ctx.useState("autoListen", false);
+  const [startHalf] = ctx.useState("startHalf", false);
   const ui = ctx.UI, words = strings();
   const session = ctx.useRef<Assistant | null>("session", null);
   const [, publish] = ctx.useState<ReturnType<Assistant["snapshot"]> | null>("turn", null);
@@ -58,6 +60,15 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const listening = phase === "listening";
   const level = useLevel(ctx, listening);
   ctx.useEffect("lifetime", () => () => { void assistant.dispose().catch(ctx.reportError); }, []);
+  ctx.useEffect("handsfree", () => {
+    if (!startHalf && !autoListen) return () => {};
+    let cancelled = false;
+    void (async () => {
+      if (startHalf && !cancelled) await assistant.resize("half");
+      if (autoListen && !cancelled) await assistant.primary();
+    })().catch(ctx.reportError);
+    return () => { cancelled = true; };
+  }, []);
 
   /** Cancels pending work and releases the window even on an audio device error. */
   async function close(): Promise<void> {

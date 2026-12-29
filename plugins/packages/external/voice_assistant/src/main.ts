@@ -14,7 +14,7 @@ export function registerToolPkg(): boolean {
 }
 
 /** Presents an explicit permission prompt before the first cross-app session. */
-export async function openAssistant(): Promise<void> {
+export async function openAssistant(event?: ToolPkg.NavigationEntryActionHookEvent): Promise<void> {
   const windows = ToolPkg.ui.floatingWindows;
   const caps = await windows.capabilities();
   if (!caps.supported || caps.scope !== "system") {
@@ -27,8 +27,15 @@ export async function openAssistant(): Promise<void> {
     });
     return;
   }
+  const handsFree = event?.eventPayload?.surface === "system_assistant";
+  if (handsFree && (await windows.list()).some(item => item.id === WINDOW)) {
+    await windows.set(WINDOW, null);
+  }
+  const state = handsFree
+    ? { assistantWindow: true, autoListen: true, startHalf: true }
+    : { assistantWindow: true };
   const result = await windows.set(WINDOW, {
-    route: ROUTE, fill: true, backgroundBlur: true, state: { assistantWindow: true },
+    route: ROUTE, fill: true, backgroundBlur: true, state,
   });
   if (result !== "shown") throw new Error(`Voice assistant window: ${result}`);
 }

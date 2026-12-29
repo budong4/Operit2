@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val TAG = "OperitMainActivity"
         const val NOTIFICATION_ACTIVATION_EXTRA = "app.operit.notificationActivation"
+        const val ACTION_VOICE_ASSIST = "app.operit.action.VOICE_ASSIST"
         @Volatile private var activeActivity: MainActivity? = null
 
         fun currentActivity(): MainActivity? = activeActivity
@@ -177,19 +178,22 @@ class MainActivity : FlutterActivity() {
         return ownerSystem
     }
 
+    private fun isAssistAction(action: String?): Boolean =
+        action == Intent.ACTION_ASSIST || action == ACTION_VOICE_ASSIST
+
     /** Prevents task restoration from replaying a notification tap or assistant gesture. */
     private fun clearRestoredActivation(intent: Intent?, restoring: Boolean) {
         if (intent == null) return
         if (!restoring && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) return
-        if (intent.action == Intent.ACTION_ASSIST) intent.action = null
+        if (isAssistAction(intent.action)) intent.action = null
         intent.removeExtra(NOTIFICATION_ACTIVATION_EXTRA)
         OperitKeepAlivePlugin.clearWorkActivation(intent)
     }
 
     /** Routes assistant gestures without forwarding assist context or changing the selected chat. */
     private fun recordLaunchActivation(intent: Intent) {
-        returnAfterAssist = intent.action == Intent.ACTION_ASSIST && !visibleBeforeLaunch
-        if (intent.action == Intent.ACTION_ASSIST) {
+        returnAfterAssist = isAssistAction(intent.action) && !visibleBeforeLaunch
+        if (isAssistAction(intent.action)) {
             intent.action = null
             deliverLaunchActivation(mapOf("type" to "system_assistant"))
             return

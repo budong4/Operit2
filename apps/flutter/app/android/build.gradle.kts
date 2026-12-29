@@ -1,19 +1,25 @@
+val isGitHubActions = System.getenv("GITHUB_ACTIONS") == "true"
+
 allprojects {
     buildscript {
         repositories {
-            maven { url = uri("https://maven.aliyun.com/repository/google") }
-            maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
-            maven { url = uri("https://maven.aliyun.com/repository/public") }
+            if (!isGitHubActions) {
+                maven { url = uri("https://maven.aliyun.com/repository/google") }
+                maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+                maven { url = uri("https://maven.aliyun.com/repository/public") }
+            }
             google()
             mavenCentral()
         }
     }
     repositories {
-        maven { url = uri("https://maven.aliyun.com/repository/google") }
-        maven { url = uri("https://maven.aliyun.com/repository/public") }
-        maven { url = uri("https://jitpack.io") }
+        if (!isGitHubActions) {
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+            maven { url = uri("https://maven.aliyun.com/repository/public") }
+        }
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
     }
 }
 
