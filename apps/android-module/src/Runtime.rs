@@ -22,11 +22,19 @@ use std::{
 static STOPPING: AtomicBool = AtomicBool::new(false);
 const CLIENT_DATA_DIRECTORY: &str = "/data/user/0/app.operit.module";
 
+struct ClearLocalSpeechBridgeGuard;
+impl Drop for ClearLocalSpeechBridgeGuard {
+    fn drop(&mut self) {
+        operit_host_android_native::clearAndroidLocalSpeechBridge();
+    }
+}
+
 /// Enters the privileged platform lifecycle from the shared APK's app_process entry point.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_ModuleMain_runRuntime(
     mut env: jni::JNIEnv,
     _class: jni::objects::JClass,
+    speech_host: jni::objects::JObject,
     deployment: jni::objects::JString,
     data_root: jni::objects::JString,
     model: jni::objects::JString,
@@ -35,6 +43,11 @@ pub unsafe extern "system" fn Java_app_operit_ModuleMain_runRuntime(
 ) {
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+            let vm = env.get_java_vm().map_err(|e| e.to_string())?;
+            let host_ref = env.new_global_ref(&speech_host).map_err(|e| e.to_string())?;
+            operit_host_android_native::setAndroidLocalSpeechBridge(vm, host_ref)
+                .map_err(|e| e.to_string())?;
+            let _speech_guard = ClearLocalSpeechBridgeGuard;
             let deployment: String = env
                 .get_string(&deployment)
                 .map_err(|e| e.to_string())?

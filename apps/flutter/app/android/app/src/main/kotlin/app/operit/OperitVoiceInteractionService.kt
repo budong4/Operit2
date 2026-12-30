@@ -24,8 +24,8 @@ private class OperitVoiceInteractionSession(context: Context) : VoiceInteraction
         super.onShow(args, showFlags)
         try {
             val launchIntent = Intent(MainActivity.ACTION_VOICE_ASSIST).apply {
-                component = ComponentName(context.packageName, MainActivity::class.java.name)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                component = ComponentName(context.packageName, VoiceAssistTrampolineActivity::class.java.name)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             }
             context.startActivity(launchIntent)
         } catch (error: Exception) {

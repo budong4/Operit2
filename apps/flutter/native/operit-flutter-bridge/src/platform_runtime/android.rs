@@ -16,7 +16,7 @@ use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerDeviceInfo, ownerFileOpen, ownerFileShare, ownerGetSystemSetting, ownerLocation,
     ownerModifySystemSetting, ownerNotifications, ownerRecognizeText, ownerScreenshot,
     ownerSendNotification, ownerSystemOperation, ownerSystemVideoRead, FlutterSystemBindings,
-    FlutterLocalInferenceHost, FlutterSystemOperationBridge, FlutterTtsSynthesisHost,
+    FlutterSystemOperationBridge, FlutterTtsSynthesisHost,
 };
 
 /// Creates Android hosts and binds operations owned by the Flutter application.
@@ -91,9 +91,6 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
             _ => Box::pin(std::future::ready(Err(operit_host_api::HostError::new("Unsupported file presentation operation")))),
         },
     ))));
-    if module.is_some() {
-        context = context.withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::withSpeech(Arc::new(FlutterLocalInferenceHost))));
-    }
     let system = context
         .systemOperationHost
         .clone()

@@ -2,6 +2,12 @@ name: Android Flutter Build
 
 on:
   workflow_dispatch:
+    inputs:
+      module_only:
+        description: "Build only the Android KernelSU module ZIP (skips ordinary APK)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -201,6 +207,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-android-v8-${{ hashFiles('tools/build_scripts/prepare_android_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
       - name: Build and package Android app
+        if: ${{ !inputs.module_only }}
         shell: pwsh
         run: |
           $version = (Select-String -Path apps/flutter/app/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$').Matches
@@ -214,6 +221,7 @@ jobs:
         run: python tools/build_scripts/build_android_module_release.py --enforce-lockfile
 
       - name: Upload Android artifacts
+        if: ${{ !inputs.module_only }}
         uses: actions/upload-artifact@v4
         with:
           name: operit2-android-${{ github.sha }}

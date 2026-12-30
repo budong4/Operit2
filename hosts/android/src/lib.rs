@@ -55,7 +55,9 @@ pub use http::AndroidHttpHost;
 #[cfg(target_os = "android")]
 pub use jni_thread::attachCurrentThread;
 #[cfg(target_os = "android")]
-pub use local_inference::AndroidLocalInferenceHost;
+pub use local_inference::{
+    clearAndroidLocalSpeechBridge, setAndroidLocalSpeechBridge, AndroidLocalInferenceHost,
+};
 #[cfg(target_os = "android")]
 pub use logging::installAndroidLogSink;
 pub use managed_runtime::AndroidManagedRuntimeHost;
@@ -133,6 +135,11 @@ pub fn createPrivilegedRuntimeHostManager(
     .withHostSecretStore(Arc::new(operit_host_native_common::NativeFileSecretStore(
         secretRoot,
     )))
+    .withLocalInferenceHost(Arc::new(
+        operit_host_local_inference::NativeLocalInferenceHost::withSpeech(Arc::new(
+            AndroidLocalInferenceHost::new(),
+        )),
+    ))
     .withHostRuntimeEventSchedulerHost(Arc::new(
         operit_host_native_common::NativeHostRuntimeEventSchedulerHost::new(),
     ))

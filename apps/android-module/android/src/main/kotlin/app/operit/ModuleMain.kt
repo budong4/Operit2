@@ -17,7 +17,7 @@ object ModuleMain {
             val library = File(deployment, "system/app/Operit/lib/arm64/liboperit_flutter_bridge.so")
             check(library.isFile) { "Shared Android Host library is missing" }
             System.load(library.absolutePath)
-            runRuntime(deployment.path, arguments[1], arguments[2], arguments[3], arguments[4].toInt())
+            runRuntime(this, deployment.path, arguments[1], arguments[2], arguments[3], arguments[4].toInt())
         } catch (error: Throwable) {
             System.err.println("Privileged Android Host failed: ${error.message}")
             error.printStackTrace(System.err)
@@ -25,7 +25,22 @@ object ModuleMain {
         }
     }
 
+    /** Executes installed local Sherpa-ONNX STT directly inside the privileged Root Core JVM. */
+    fun transcribeLocalSpeech(requestJson: String): String =
+        AndroidLocalInference.transcribe(requestJson)
+
+    /** Executes installed local Sherpa-ONNX TTS directly inside the privileged Root Core JVM. */
+    fun synthesizeLocalSpeech(requestJson: String): String =
+        AndroidLocalInference.synthesize(requestJson)
+
     /** Runs the same Core implementation used by the application with privileged Host assembly. */
     @JvmStatic
-    external fun runRuntime(deployment: String, dataRoot: String, model: String, language: String, clientUid: Int)
+    external fun runRuntime(
+        speechHost: Any,
+        deployment: String,
+        dataRoot: String,
+        model: String,
+        language: String,
+        clientUid: Int,
+    )
 }

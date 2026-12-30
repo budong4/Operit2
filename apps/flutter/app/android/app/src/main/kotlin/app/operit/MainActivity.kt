@@ -40,6 +40,14 @@ class MainActivity : FlutterActivity() {
         moveTaskToBack(true)
     }
 
+    /** Triggers the system voice assistant overlay directly while staying in background (zero flash). */
+    fun triggerSilentSystemAssistant() {
+        runOnUiThread {
+            returnAfterAssist = false
+            deliverLaunchActivation(mapOf("type" to "system_assistant"))
+        }
+    }
+
     /** Cancels a pending return when the user leaves before the overlay is ready. */
     override fun onStop() {
         visibleBeforeLaunch = false
