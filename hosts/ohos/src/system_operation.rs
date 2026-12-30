@@ -140,6 +140,7 @@ impl OhosSystemOperationHost {
         Ok(AppListData {
             includesSystemApps: Self::boolField(&value, "includesSystemApps")?,
             packages,
+            apps: Vec::new(),
         })
     }
 

@@ -87,10 +87,47 @@ internal class AndroidPackageOperations(
     }
 
     private fun list(includeSystem: Boolean): JSONObject {
-        val packages = pm.getInstalledApplications(0).asSequence()
-            .filter { includeSystem || !isSystem(it) }
-            .map { it.packageName }.sorted().toList()
-        return JSONObject().put("includesSystemApps", includeSystem).put("packages", JSONArray(packages))
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launchablePackages = pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { it.activityInfo?.packageName }
+            .toHashSet()
+        val entries = pm.getInstalledApplications(0).asSequence()
+            .filter { info ->
+                val system = isSystem(info)
+                val launchable = info.packageName in launchablePackages
+                if (system) includeSystem && launchable else (launchable || !info.packageName.contains(".overlay"))
+            }
+            .map { info ->
+                val label = runCatching { pm.getApplicationLabel(info)?.toString()?.trim() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: info.packageName
+                Triple(info, label, info.packageName in launchablePackages)
+            }
+            .sortedWith(
+                compareBy<Triple<ApplicationInfo, String, Boolean>>(
+                    { !it.third },
+                    { it.second.lowercase() },
+                    { it.first.packageName },
+                ),
+            )
+            .toList()
+        val packages = JSONArray()
+        val apps = JSONArray()
+        for ((info, label, launchable) in entries) {
+            packages.put(info.packageName)
+            apps.put(
+                JSONObject()
+                    .put("packageName", info.packageName)
+                    .put("appName", label)
+                    .put("isSystemApp", isSystem(info))
+                    .put("launchable", launchable),
+            )
+        }
+        return JSONObject()
+            .put("includesSystemApps", includeSystem)
+            .put("packages", packages)
+            .put("apps", apps)
     }
 
     /** Uses native standalone windows when this Host has privileged Android authorization. */

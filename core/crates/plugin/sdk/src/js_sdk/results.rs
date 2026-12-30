@@ -1180,12 +1180,26 @@ pub struct AppOperationData {
     pub details: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
+/// Describes one installed application with its display name and package identifier.
+pub struct AppListEntry {
+    #[serde(rename = "packageName")]
+    pub packageName: String,
+    #[serde(rename = "appName")]
+    pub appName: String,
+    #[serde(default, rename = "isSystemApp")]
+    pub isSystemApp: bool,
+    #[serde(default, rename = "launchable")]
+    pub launchable: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
 /// Lists installed application packages and whether system applications were included.
 pub struct AppListData {
     #[serde(rename = "includesSystemApps")]
     pub includesSystemApps: bool,
     #[serde(rename = "packages")]
     pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "apps")]
+    pub apps: Vec<AppListEntry>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 /// Records one application's foreground duration, last use, and system-app classification.
@@ -2542,6 +2556,20 @@ impl AppListData {
         } else {
             "Third-Party Apps"
         };
+        if !self.apps.is_empty() {
+            let lines = self
+                .apps
+                .iter()
+                .map(|entry| {
+                    if entry.appName.is_empty() || entry.appName == entry.packageName {
+                        entry.packageName.clone()
+                    } else {
+                        format!("{} ({})", entry.appName, entry.packageName)
+                    }
+                })
+                .collect::<Vec<_>>();
+            return format!("Installed {appType} List:\n{}", lines.join("\n"));
+        }
         format!("Installed {appType} List:\n{}", self.packages.join("\n"))
     }
 }

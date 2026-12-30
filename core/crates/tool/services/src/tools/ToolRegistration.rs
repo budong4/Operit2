@@ -534,6 +534,12 @@ fn registerSystemOperationTools(
     registerSystemOperationTool(
         handler,
         &systemOperationTools,
+        BuiltinToolName::DirectAction,
+        SystemOperationToolOperation::DirectAction,
+    );
+    registerSystemOperationTool(
+        handler,
+        &systemOperationTools,
         BuiltinToolName::GetNotifications,
         SystemOperationToolOperation::GetNotifications,
     );

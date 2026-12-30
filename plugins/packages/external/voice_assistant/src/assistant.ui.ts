@@ -52,7 +52,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const [, publish] = ctx.useState<ReturnType<Assistant["snapshot"]> | null>("turn", null);
   const assistant = session.current ??= new Assistant(publish);
   const state = assistant.snapshot();
-  const { phase, question, answer, preview, layout: windowLayout, muted } = state;
+  const { phase, question, answer, steps, activeStatus, preview, layout: windowLayout, muted } = state;
   const half = windowLayout === "half";
   const [zoom, setZoom] = ctx.useState("zoom", false);
   const [short, setShort] = ctx.useState("short", false);
@@ -111,15 +111,28 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   ]);
 
   const prompt = { idle: preview ? words.ask : "", listening: words.listen, recognizing: words.transcribe,
-    thinking: words.think, silent: words.again, noChat: words.missing, noReply: words.empty,
+    thinking: activeStatus || words.think, silent: words.again, noChat: words.missing, noReply: words.empty,
     capturing: words.capturing, preparing: words.preparing, stopping: words.stopping,
     review: "", speaking: "", done: "", error: "" }[phase];
-  const reading = !!(question || answer || state.error);
+  const visibleSteps = steps.slice(-5);
+  const reading = !!(question || answer || visibleSteps.length > 0 || state.error);
   const content: ComposeNode[] = [];
-  if (question) content.push(ui.Text({ text: question, fontSize: answer ? 15 : 18,
-    color: answer ? soft : ink, lineHeight: 1.45, fillMaxWidth: true }));
+  if (question) content.push(ui.Text({ text: question, fontSize: (answer || visibleSteps.length > 0) ? 15 : 18,
+    color: (answer || visibleSteps.length > 0) ? soft : ink, lineHeight: 1.45, fillMaxWidth: true }));
+  if (visibleSteps.length > 0) {
+    content.push(ui.Column({ spacing: 5, fillMaxWidth: true, paddingVertical: 4, paddingHorizontal: 10,
+      backgroundBrush: glass, backgroundShape: { radius: 14 } }, visibleSteps.map(step => {
+      const iconName = step.status === "done" ? "check_circle_rounded" : step.status === "error" ? "error_outline_rounded" : "sync_rounded";
+      const tint = step.status === "done" ? "#1E7E4E" : step.status === "error" ? "#8C2626" : "#3B63D6";
+      const line = step.detail ? `${step.label} · ${step.detail}` : step.label;
+      return ui.Row({ spacing: 7, verticalAlignment: "center", fillMaxWidth: true }, [
+        ui.Icon({ name: iconName, size: 15, tint }),
+        ui.Text({ text: line, fontSize: 13, color: step.status === "running" ? ink : soft, maxLines: 1, weight: 1, weightFill: false }),
+      ]);
+    })));
+  }
   if (answer) content.push(ui.Text({ text: answer, fontSize: half ? 17 : 20, color: ink, lineHeight: 1.58, fillMaxWidth: true }));
-  if (prompt) content.push(ui.Text({ text: prompt, fontSize: reading ? 15 : 19, color: ink, textAlign: reading ? "start" : "center" }));
+  if (prompt) content.push(ui.Text({ text: prompt, fontSize: reading ? 14 : 19, color: reading ? soft : ink, textAlign: reading ? "start" : "center" }));
   if (state.error) content.push(ui.Text({ text: state.error, color: "#8C2626", fontSize: 14 }));
   // Keep the canvas mounted as the transcript opens so its motion clock survives.
   const body = ui.Box({ key: "body", weight: 1, fillMaxWidth: true }, [

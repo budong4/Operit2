@@ -139,6 +139,35 @@ impl TtsSynthesisService {
         Ok(operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData { segments })
     }
 
+    /// Synthesizes one cleaned text segment and writes it to runtime storage, returning its VFS path.
+    pub(crate) async fn synthesizeSingleSegment(
+        &self,
+        audioNamePrefix: &str,
+        config: &TtsConfig,
+        segment: &str,
+        index: usize,
+    ) -> Result<(String, String), String> {
+        let voiceService = self.createVoiceService(config)?;
+        let bytes = voiceService.synthesize(config, segment).await?;
+        if bytes.is_empty() {
+            return Err("TTS provider returned empty audio".into());
+        }
+        let extension = voiceService.outputExtension(config)?;
+        let fileName = format!(
+            "{}_{}_{}.{}",
+            audioNamePrefix,
+            Uuid::new_v4(),
+            index,
+            extension
+        );
+        let storagePath = format!("{RUNTIME_TTS_AUDIO_DIR_PATH}/{fileName}");
+        self.storageHost
+            .writeBytes(&storagePath, &bytes)
+            .map_err(|error| error.message)?;
+        let path = self.paths.runtime_storage_path(&storagePath);
+        Ok((path.to_string_lossy().to_string(), storagePath))
+    }
+
     /// Synthesizes cleaned text and writes every generated segment to runtime storage.
     pub(crate) async fn synthesizeWithResolvedConfig(
         &self,
@@ -146,30 +175,14 @@ impl TtsSynthesisService {
         config: &TtsConfig,
         cleanedText: &str,
     ) -> Result<TtsSynthesisResult, String> {
-        let voiceService = self.createVoiceService(config)?;
         let segments = TtsSegmenter::segment(&cleanedText, 4000);
-        let storageHost = self.storageHost.clone();
         let mut audioPaths = Vec::new();
         let mut audioStoragePaths = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
-            let bytes = voiceService.synthesize(config, segment).await?;
-            if bytes.is_empty() {
-                return Err("TTS provider returned empty audio".into());
-            }
-            let extension = voiceService.outputExtension(config)?;
-            let fileName = format!(
-                "{}_{}_{}.{}",
-                audioNamePrefix,
-                Uuid::new_v4(),
-                index,
-                extension
-            );
-            let storagePath = format!("{RUNTIME_TTS_AUDIO_DIR_PATH}/{fileName}");
-            storageHost
-                .writeBytes(&storagePath, &bytes)
-                .map_err(|error| error.message)?;
-            let path = self.paths.runtime_storage_path(&storagePath);
-            audioPaths.push(path.to_string_lossy().to_string());
+            let (path, storagePath) = self
+                .synthesizeSingleSegment(audioNamePrefix, config, segment, index)
+                .await?;
+            audioPaths.push(path);
             audioStoragePaths.push(storagePath);
         }
         Ok(TtsSynthesisResult {

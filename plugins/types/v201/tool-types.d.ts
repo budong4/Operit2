@@ -81,6 +81,7 @@ export interface ToolResultMap {
   list_installed_apps: AppListData;
   start_app: AppOperationData;
   stop_app: AppOperationData;
+  direct_action: string;
   device_info: DeviceInfoResultData;
   get_notifications: NotificationData;
   get_app_usage_time: AppUsageTimeResultData;

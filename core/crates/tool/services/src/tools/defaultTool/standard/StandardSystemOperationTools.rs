@@ -9,9 +9,9 @@ use operit_host_api::{
 };
 
 use operit_tools::tools::ToolResultDataClasses::{
-    stringResultData, AppListData, AppOperationData, AppUsageTimeEntry, AppUsageTimeResultData,
-    DeviceInfoResultData, LocationData, Notification, NotificationData, SystemSettingData,
-    ToolResultData,
+    stringResultData, AppListData, AppListEntry, AppOperationData, AppUsageTimeEntry,
+    AppUsageTimeResultData, DeviceInfoResultData, LocationData, Notification, NotificationData,
+    SystemSettingData, ToolResultData,
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
@@ -45,6 +45,7 @@ pub enum SystemOperationToolOperation {
     ListInstalledApps,
     StartApp,
     StopApp,
+    DirectAction,
     GetNotifications,
     GetAppUsageTime,
     GetDeviceLocation,
@@ -313,6 +314,34 @@ impl StandardSystemOperationTools {
     }
 
     #[allow(non_snake_case)]
+    /// Executes a platform-native direct system action without foreground UI clicking.
+    pub async fn directAction(&self, tool: &AITool) -> ToolResult {
+        let action = parameterValue(tool, "action");
+        if action.is_empty() {
+            return toolError(tool, "Must provide action parameter".to_string());
+        }
+        let rawParams = optionalParameterValue(tool, "params_json").unwrap_or_default();
+        let params: serde_json::Value = if rawParams.is_empty() {
+            serde_json::json!({})
+        } else {
+            match serde_json::from_str(&rawParams) {
+                Ok(value @ serde_json::Value::Object(_)) => value,
+                Ok(_) => return toolError(tool, "params_json must be a JSON object".to_string()),
+                Err(error) => {
+                    return toolError(tool, format!("Invalid params_json: {error}"));
+                }
+            }
+        };
+        match async { self.host()?.executeDirectAction(&action, params).await }.await {
+            Ok(data) => toolSuccess(tool, data.to_string()),
+            Err(error) => toolError(
+                tool,
+                format!("Direct action '{action}' failed: {}", error.message),
+            ),
+        }
+    }
+
+    #[allow(non_snake_case)]
     /// Reads notifications visible to the host bridge.
     pub async fn getNotifications(&self, tool: &AITool) -> ToolResult {
         let limit = optionalParameterValue(tool, "limit")
@@ -509,7 +538,7 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
         validateSystemOperationTool(self.operation, tool)
     }
 
-    fn accessSpec(&self, _tool: &AITool) -> Result<ToolAccessSpec, String> {
+    fn accessSpec(&self, tool: &AITool) -> Result<ToolAccessSpec, String> {
         let effect = match self.operation {
             SystemOperationToolOperation::GetSystemSetting
             | SystemOperationToolOperation::ListInstalledApps
@@ -517,6 +546,11 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
             | SystemOperationToolOperation::GetAppUsageTime
             | SystemOperationToolOperation::GetDeviceLocation
             | SystemOperationToolOperation::GetDeviceInfo => ToolEffect::READ,
+            SystemOperationToolOperation::DirectAction
+                if parameterValue(tool, "action") == "list_media_apps" =>
+            {
+                ToolEffect::READ
+            }
             SystemOperationToolOperation::Toast
             | SystemOperationToolOperation::SetClipboardText
             | SystemOperationToolOperation::SendNotification
@@ -524,6 +558,7 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
             | SystemOperationToolOperation::UninstallApp
             | SystemOperationToolOperation::StartApp
             | SystemOperationToolOperation::StopApp
+            | SystemOperationToolOperation::DirectAction
             | SystemOperationToolOperation::CaptureScreenshot => ToolEffect::WRITE,
         };
         Ok(ToolAccessSpec {
@@ -547,6 +582,7 @@ impl AsyncToolExecutor for SystemOperationToolExecutor {
                 SystemOperationToolOperation::ListInstalledApps => self.tools.listInstalledApps(tool).await,
                 SystemOperationToolOperation::StartApp => self.tools.startApp(tool).await,
                 SystemOperationToolOperation::StopApp => self.tools.stopApp(tool).await,
+                SystemOperationToolOperation::DirectAction => self.tools.directAction(tool).await,
                 SystemOperationToolOperation::GetNotifications => self.tools.getNotifications(tool).await,
                 SystemOperationToolOperation::GetAppUsageTime => self.tools.getAppUsageTime(tool).await,
                 SystemOperationToolOperation::GetDeviceLocation => self.tools.getDeviceLocation(tool).await,
@@ -600,6 +636,17 @@ fn validateSystemOperationTool(
         | SystemOperationToolOperation::StopApp => {
             if parameterValue(tool, "package_name").is_empty() {
                 return invalid("package_name is required.");
+            }
+        }
+        SystemOperationToolOperation::DirectAction => {
+            if parameterValue(tool, "action").is_empty() {
+                return invalid("action is required.");
+            }
+            if let Some(raw) = optionalParameterValue(tool, "params_json").filter(|v| !v.is_empty()) {
+                match serde_json::from_str::<serde_json::Value>(&raw) {
+                    Ok(serde_json::Value::Object(_)) => {}
+                    _ => return invalid("params_json must be a JSON object."),
+                }
             }
         }
         SystemOperationToolOperation::GetAppUsageTime => {
@@ -721,6 +768,16 @@ fn appListData(data: HostAppListData) -> AppListData {
     AppListData {
         includesSystemApps: data.includesSystemApps,
         packages: data.packages,
+        apps: data
+            .apps
+            .into_iter()
+            .map(|entry| AppListEntry {
+                packageName: entry.packageName,
+                appName: entry.appName,
+                isSystemApp: entry.isSystemApp,
+                launchable: entry.launchable,
+            })
+            .collect(),
     }
 }
 
@@ -834,12 +891,7 @@ fn appOperationDataToString(data: &AppOperationData) -> String {
 
 #[allow(non_snake_case)]
 fn appListDataToString(data: &AppListData) -> String {
-    let appType = if data.includesSystemApps {
-        "All Apps"
-    } else {
-        "Third-Party Apps"
-    };
-    format!("Installed {appType} List:\n{}", data.packages.join("\n"))
+    data.toString()
 }
 
 #[allow(non_snake_case)]

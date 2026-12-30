@@ -175,6 +175,7 @@ class OwnerSystemCapabilityChannel(
         }
     private val locationReader = AndroidLocationReader(activity)
     private val packageOperations = AndroidPackageOperations(activity, uiServer, uiAutomation)
+    private val directActions = AndroidDirectActions(activity, uiServer)
     private val bluetoothClassicSockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val bluetoothClassicServers = ConcurrentHashMap<String, BluetoothServerSocket>()
     private val bluetoothBleSessions = ConcurrentHashMap<String, BluetoothBleSession>()
@@ -425,6 +426,12 @@ class OwnerSystemCapabilityChannel(
                         "modify_system_setting" -> systemModifySystemSetting(JSONObject(paramsJson))
                         "application_update_base", "install_app", "uninstall_app", "list_installed_apps", "start_app", "stop_app", "get_app_usage_time" ->
                             mapOf("resultJson" to packageOperations.execute(operation, JSONObject(paramsJson)).toString())
+                        "direct_action" -> {
+                            val params = JSONObject(paramsJson)
+                            val action = params.getString("action")
+                            val actionParams = params.optJSONObject("params") ?: JSONObject()
+                            mapOf("resultJson" to directActions.execute(action, actionParams).toString())
+                        }
                         "execute_privileged_command" -> systemExecutePrivilegedCommand(JSONObject(paramsJson))
                         else -> throw IllegalArgumentException("unsupported system operation: $operation")
                     }

@@ -9,6 +9,9 @@ use operit_util::AppLogger::AppLogger;
 pub(super) type SpeechStart =
     Box<dyn for<'a> FnOnce(&'a dyn TtsPlaybackHost) -> futures_util::future::BoxFuture<'a, Result<TtsPlaybackStatus, String>> + Send>;
 
+pub(super) type SegmentPrepare =
+    Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<SpeechStart, String>> + Send>;
+
 const CANCELLED: &str = "TTS playback was cancelled";
 
 type PrepareSpeech = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<Vec<SpeechStart>, String>> + Send>;
@@ -156,6 +159,183 @@ pub(super) async fn start_configured_speech(
     receiver
         .await
         .map_err(|_| "TTS playback task ended before reporting its result".to_string())?
+}
+
+/// Synthesizes and plays sentence segments in a pipeline so segment N+1 synthesizes while segment N plays.
+pub(super) async fn start_pipelined_speech(
+    host: Arc<dyn TtsPlaybackHost>,
+    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    interrupt: bool,
+    wait_for_completion: bool,
+    key: Option<(String, String)>,
+    segments: Vec<SegmentPrepare>,
+) -> Result<TtsPlaybackStatus, String> {
+    if segments.is_empty() {
+        return Err("TTS provider returned no audio segments".into());
+    }
+    let queue = queue_for(&host).await;
+    let ticket = {
+        let mut state = queue.0.lock().await;
+        if key.is_some() && state.pending.iter().any(|entry| entry.key == key) {
+            return Err("Speech playback ID is already in use".into());
+        }
+        if interrupt {
+            state.pending.clear();
+            state.playing = None;
+            host.stopSpeech().await.map_err(|error| error.to_string())?;
+        }
+        let ticket = state.next;
+        state.next = state.next.wrapping_add(1);
+        state.pending.push_back(SpeechEntry { ticket, key });
+        ticket
+    };
+    let (sender, receiver) = oneshot::channel();
+    let task_queue = queue.clone();
+    let timer = scheduler.clone();
+    let scheduled = scheduler.scheduleHostRuntimeBlockingAsyncTask(
+        "configured-tts-playback",
+        Box::new(move || {
+            Box::pin(async move {
+                let mut sender = Some(sender);
+                let result = run_pipelined_speech(
+                    &task_queue,
+                    ticket,
+                    &host,
+                    &timer,
+                    segments,
+                    &mut sender,
+                    wait_for_completion,
+                )
+                .await;
+                task_queue.finish(ticket).await;
+                if let Some(sender) = sender {
+                    let _ = sender.send(result);
+                } else if let Err(error) = result {
+                    if error != CANCELLED {
+                        AppLogger::e("ConfiguredTtsPlayback", &error);
+                    }
+                }
+            })
+        }),
+    );
+    if let Err(error) = scheduled {
+        queue.finish(ticket).await;
+        return Err(error.to_string());
+    }
+    receiver
+        .await
+        .map_err(|_| "TTS playback task ended before reporting its result".to_string())?
+}
+
+fn spawn_segment_prepare(
+    scheduler: &Arc<dyn HostRuntimeTaskSchedulerHost>,
+    prepare: SegmentPrepare,
+) -> Result<oneshot::Receiver<Result<SpeechStart, String>>, String> {
+    let (tx, rx) = oneshot::channel();
+    scheduler
+        .scheduleHostRuntimeBlockingAsyncTask(
+            "configured-tts-prefetch",
+            Box::new(move || {
+                Box::pin(async move {
+                    let _ = tx.send(prepare().await);
+                })
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(rx)
+}
+
+async fn run_pipelined_speech(
+    queue: &SpeechQueue,
+    ticket: u64,
+    host: &Arc<dyn TtsPlaybackHost>,
+    timer: &Arc<dyn HostRuntimeTaskSchedulerHost>,
+    segments: Vec<SegmentPrepare>,
+    sender: &mut Option<oneshot::Sender<Result<TtsPlaybackStatus, String>>>,
+    wait_for_completion: bool,
+) -> Result<TtsPlaybackStatus, String> {
+    loop {
+        if let Some(_turn) = queue.turn(ticket).await? {
+            if !host.speechState().await.map_err(|e| e.to_string())?.active {
+                break;
+            }
+        }
+        timer
+            .waitForHostRuntimeDelay(120)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let mut remaining: VecDeque<SegmentPrepare> = segments.into();
+    let Some(first_prepare) = remaining.pop_front() else {
+        return Err("TTS provider returned no audio segments".into());
+    };
+    let mut current_rx = spawn_segment_prepare(timer, first_prepare)?;
+    let mut started = None;
+    loop {
+        let start = current_rx
+            .await
+            .map_err(|_| "TTS segment synthesis task ended unexpectedly".to_string())??;
+        let status = {
+            let mut turn = queue
+                .turn(ticket)
+                .await?
+                .ok_or("TTS playback lost its queue position")?;
+            let status = start(host.as_ref()).await?;
+            turn.playing = Some((ticket, status.path.clone()));
+            status
+        };
+        if !status.active {
+            return Err(format!(
+                "TTS host did not start playback: {}",
+                status.details
+            ));
+        }
+        if started.is_none() {
+            if !wait_for_completion {
+                if let Some(sender) = sender.take() {
+                    let _ = sender.send(Ok(status.clone()));
+                }
+            }
+            started = Some(status);
+        }
+        let next_rx = match remaining.pop_front() {
+            Some(next_prepare) => Some(spawn_segment_prepare(timer, next_prepare)?),
+            None => None,
+        };
+        let initial_path = {
+            let mut turn = queue
+                .turn(ticket)
+                .await?
+                .ok_or("TTS playback lost its queue position")?;
+            let current = host.speechState().await.map_err(|error| error.to_string())?;
+            turn.playing = Some((ticket, current.path.clone()));
+            current.path
+        };
+        loop {
+            let status = {
+                let _turn = queue
+                    .turn(ticket)
+                    .await?
+                    .ok_or("TTS playback lost its queue position")?;
+                host.speechState().await.map_err(|e| e.to_string())?
+            };
+            if !status.active {
+                break;
+            }
+            if status.path != initial_path {
+                return Err("TTS playback was replaced by another host session".into());
+            }
+            timer
+                .waitForHostRuntimeDelay(120)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        match next_rx {
+            Some(rx) => current_rx = rx,
+            None => break,
+        }
+    }
+    started.ok_or_else(|| "TTS provider returned no audio segments".into())
 }
 
 async fn run_speech(
@@ -488,5 +668,66 @@ mod tests {
         assert!(receipt(enqueue(host, true, prepare(&["audio"])))
             .unwrap_err()
             .contains("did not start"));
+    }
+
+    #[test]
+    fn pipelined_speech_prefetches_next_segment_while_current_plays() {
+        let host = TestHost::new();
+        let scheduler = Arc::new(NativeHostRuntimeTaskSchedulerHost::new());
+        let prepared = Arc::new(Mutex::new(Vec::<String>::new()));
+        let make_segment = |name: &'static str| -> SegmentPrepare {
+            let prepared = prepared.clone();
+            Box::new(move || {
+                Box::pin(async move {
+                    prepared.lock().unwrap().push(name.to_string());
+                    let start: SpeechStart = Box::new(move |host| {
+                        Box::pin(async move { host.playAudio(name).await.map_err(|e| e.to_string()) })
+                    });
+                    Ok(start)
+                })
+            })
+        };
+        let segments = vec![
+            make_segment("seg-1"),
+            make_segment("seg-2"),
+            make_segment("seg-3"),
+        ];
+        let (tx, rx) = mpsc::channel();
+        let worker_scheduler = scheduler.clone();
+        let worker_host = host.clone();
+        scheduler
+            .scheduleHostRuntimeAsyncTask(
+                "test-pipelined-speech",
+                Box::new(move || {
+                    Box::pin(async move {
+                        let _ = tx.send(
+                            start_pipelined_speech(
+                                worker_host,
+                                worker_scheduler,
+                                true,
+                                false,
+                                None,
+                                segments,
+                            )
+                            .await,
+                        );
+                    })
+                }),
+            )
+            .unwrap();
+        assert_eq!(receipt(rx).unwrap().path, "seg-1");
+        assert_eq!(host.state.lock().unwrap().played, ["seg-1"]);
+        // Segment 2 should be synthesized in the background while segment 1 is still playing.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while prepared.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*prepared.lock().unwrap(), ["seg-1", "seg-2"]);
+        host.complete();
+        assert_eq!(host.wait_for_played(2), ["seg-1", "seg-2"]);
+        host.complete();
+        assert_eq!(host.wait_for_played(3), ["seg-1", "seg-2", "seg-3"]);
+        host.complete();
+        assert_eq!(*prepared.lock().unwrap(), ["seg-1", "seg-2", "seg-3"]);
     }
 }

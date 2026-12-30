@@ -1249,6 +1249,17 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
+                    "direct_action",
+                    "Execute a platform-native direct action (such as background media search/play, playback control, deep link dispatch, alarms, or timers) without UI clicking.",
+                    "",
+                    vec![
+                        param("action", "string", "direct action identifier", true, None),
+                        param("params_json", "string", "optional JSON object string of action parameters", false, Some("{}".to_string()))
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
                     "get_notifications",
                     "Get current host notifications when the host exposes a notification history/listener API.",
                     "",
@@ -2513,6 +2524,17 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                     vec![
                         param("package_name", "string", "host 应用/包标识或进程名", true, None)
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
+                    "direct_action",
+                    "执行平台原生直达动作（如后台搜歌播放、媒体控制、深度链接跳转、闹钟和倒计时），无需前台界面点击。",
+                    "",
+                    vec![
+                        param("action", "string", "直达动作名称", true, None),
+                        param("params_json", "string", "可选，动作参数的 JSON 对象字符串", false, Some("{}".to_string()))
                     ],
                     "",
                     "",

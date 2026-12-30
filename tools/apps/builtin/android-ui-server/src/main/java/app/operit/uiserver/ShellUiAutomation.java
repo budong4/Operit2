@@ -2,6 +2,8 @@ package app.operit.uiserver;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -338,6 +340,11 @@ final class ShellUiAutomation implements AutoCloseable {
 
     /** Reads identity and root together. Only a live virtual display may be between activities. */
     JSONObject pageSnapshot(JSONObject parameters) throws Exception {
+        return pageSnapshot(parameters, false);
+    }
+
+    /** Reads identity and root together, accepting settled opaque roots and bounded final snapshots. */
+    JSONObject pageSnapshot(JSONObject parameters, boolean allowUnsettled) throws Exception {
         if (stopping) throw new IllegalStateException("Android UI server is stopping");
         String id = parameters.has("window_id") ? parameters.getString("window_id") : null;
         int display = parameters.optInt("display_id", Display.DEFAULT_DISPLAY);
@@ -363,9 +370,17 @@ final class ShellUiAutomation implements AutoCloseable {
                 if (hosted) {
                     DisplayMetrics metrics = new DisplayMetrics();
                     screen.getRealMetrics(metrics);
+                    Rect displayRect = new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
+                    Rect windowBounds = new Rect();
+                    window.getBoundsInScreen(windowBounds);
                     Rect bounds = new Rect();
                     root.getBoundsInScreen(bounds);
-                    if (bounds.isEmpty() || !new Rect(0, 0, metrics.widthPixels, metrics.heightPixels).contains(bounds)) {
+                    boolean windowReady = !windowBounds.isEmpty() && displayRect.contains(windowBounds);
+                    boolean rootReady = !bounds.isEmpty() && displayRect.contains(bounds);
+                    boolean opaqueRootReady = windowReady && isOpaqueRoot(root, bounds);
+                    boolean settled = (windowReady && rootReady) || opaqueRootReady
+                            || (allowUnsettled && !windowBounds.isEmpty() && Rect.intersects(displayRect, windowBounds));
+                    if (!settled) {
                         if (Build.VERSION.SDK_INT >= 34) semantic().clearCache();
                         else root.refresh();
                         return null;
@@ -378,6 +393,11 @@ final class ShellUiAutomation implements AutoCloseable {
                         .put("truncated", false).put("uiElements", node(root, target.origin));
             } finally { root.recycle(); }
         } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
+    }
+
+    /** Detects anti-accessibility or custom-surface roots that expose a single empty stub node. */
+    private static boolean isOpaqueRoot(AccessibilityNodeInfo root, Rect bounds) {
+        return bounds.isEmpty() && root.getChildCount() == 0 && !root.isEditable();
     }
 
     /** Obtains a live semantic root for the same immutable window identity. */
@@ -600,11 +620,21 @@ final class ShellUiAutomation implements AutoCloseable {
         }
     }
 
-    /** Focuses a semantic input only when the caller explicitly selects a window. */
+    /** Confirms the selected window is live and requests input focus when needed without rejecting touch-mode apps. */
     private void focus(Target target) throws Exception {
-        AccessibilityNodeInfo root = root(target);
-        try { if (!focusNode(root)) throw new IllegalStateException("Android rejected focus for the selected window"); }
-        finally { root.recycle(); }
+        List<AccessibilityWindowInfo> windows = windows();
+        try {
+            AccessibilityWindowInfo selected = selectWindow(windows, target.id, target.display);
+            if (selected == null) throw new IllegalStateException("The selected Android window is unavailable; refresh list_windows");
+            AccessibilityNodeInfo root = selected.getRoot();
+            if (root == null) throw new IllegalStateException("The selected Android window has no UI tree");
+            try {
+                if (selected.isFocused() || selected.isActive()) return;
+                // Best-effort node focus for unfocused multi-window targets; touch-mode and anti-a11y apps
+                // legitimately reject DPAD ACTION_FOCUS while still accepting exact-display native input.
+                focusNode(root);
+            } finally { root.recycle(); }
+        } finally { for (AccessibilityWindowInfo window : windows) window.recycle(); }
     }
 
     /** Searches exposed focusable nodes without raising a hosted display's preview. */
@@ -617,15 +647,53 @@ final class ShellUiAutomation implements AutoCloseable {
         return false;
     }
 
-    /** Locates one exact editable field for the existing set-input-text operation. */
+    /** Locates one exact editable field for the existing set-input-text operation, or pastes into opaque apps. */
     private void replaceText(Target target, JSONObject parameters) throws Exception {
+        String resource = parameters.optString("resource_id", null);
+        String text = parameters.getString("text");
         AccessibilityNodeInfo root = root(target);
         List<AccessibilityNodeInfo> matches = new ArrayList<>();
+        boolean opaque;
         try {
-            findInputs(root, parameters.optString("resource_id", null), matches);
-            if (matches.size() != 1) throw new IllegalStateException("Select one unique editable input by resource_id or input focus");
-            setText(matches.get(0), parameters.getString("text"));
+            Rect rootBounds = new Rect();
+            root.getBoundsInScreen(rootBounds);
+            opaque = isOpaqueRoot(root, rootBounds);
+            findInputs(root, resource, matches);
+            if (matches.size() == 1) {
+                setText(matches.get(0), text);
+                return;
+            }
+            if (resource != null || !matches.isEmpty() || !opaque) {
+                throw new IllegalStateException("Select one unique editable input by resource_id or input focus");
+            }
         } finally { for (AccessibilityNodeInfo match : matches) match.recycle(); root.recycle(); }
+        pasteText(target.display, text);
+    }
+
+    /** Replaces the active editor on opaque apps (such as WeChat) using exact-display key + clipboard paste. */
+    private void pasteText(int displayId, String text) throws Exception {
+        long timestamp = SystemClock.uptimeMillis();
+        int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            input.send(new KeyEvent(timestamp, timestamp, action, KeyEvent.KEYCODE_A, 0, ctrl,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD), displayId);
+        }
+        input.key(displayId, KeyEvent.KEYCODE_DEL);
+        if (text.isEmpty()) return;
+        ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) throw new IllegalStateException("Android clipboard service is unavailable");
+        ClipData previous = null;
+        try { previous = clipboard.getPrimaryClip(); } catch (Exception ignored) { }
+        clipboard.setPrimaryClip(ClipData.newPlainText("operit", text));
+        try {
+            Thread.sleep(30);
+            input.key(displayId, KeyEvent.KEYCODE_PASTE);
+            Thread.sleep(80);
+        } finally {
+            if (previous != null) {
+                try { clipboard.setPrimaryClip(previous); } catch (Exception ignored) { }
+            }
+        }
     }
 
     /** Retains matching editable nodes while recycling each traversal reference. */

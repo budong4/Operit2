@@ -546,11 +546,22 @@ export interface AppOperationData {
 }
 
 /**
+ * Describes one installed application with its display name and package identifier.
+ */
+export interface AppListEntry {
+  packageName: string;
+  appName: string;
+  isSystemApp: boolean;
+  launchable: boolean;
+}
+
+/**
  * Lists installed application packages and whether system applications were included.
  */
 export interface AppListData {
   includesSystemApps: boolean;
   packages: string[];
+  apps: AppListEntry[];
   /**
    * Formats installed package names and indicates whether the list includes system apps.
    */

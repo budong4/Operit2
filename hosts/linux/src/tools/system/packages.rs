@@ -136,6 +136,7 @@ pub(super) fn list(include: bool) -> HostResult<AppListData> {
     Ok(AppListData {
         includesSystemApps: include,
         packages,
+        apps: Vec::new(),
     })
 }
 pub(super) fn start(name: &str) -> HostResult<AppOperationData> {

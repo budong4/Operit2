@@ -247,6 +247,19 @@ impl SystemOperationHost for AndroidSystemOperationHost {
             quality.asHostValue()
         )))
     }
+
+    /// Executes an Android native direct action through the owner capability channel.
+    async fn executeDirectAction(
+        &self,
+        action: &str,
+        params: serde_json::Value,
+    ) -> HostResult<serde_json::Value> {
+        self.packageRequest(
+            "direct_action",
+            serde_json::json!({ "action": action, "params": params }),
+        )
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -306,10 +319,17 @@ mod tests {
             host.getAppUsageTime("", 3, 10, false).await.unwrap().totalEntries,
             0
         );
+        let direct = host
+            .executeDirectAction("list_media_apps", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(direct["operationType"], "direct_action");
         let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 7);
         assert_eq!(calls[3].1["activity"], ".MainActivity");
         assert_eq!(calls[5].1["sinceHours"], 3);
+        assert_eq!(calls[6].0, "direct_action");
+        assert_eq!(calls[6].1["action"], "list_media_apps");
     }
 
     #[tokio::test]

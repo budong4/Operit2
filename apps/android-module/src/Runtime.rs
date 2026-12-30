@@ -29,6 +29,75 @@ impl Drop for ClearLocalSpeechBridgeGuard {
     }
 }
 
+struct ClearOwnerFileStagerGuard;
+impl Drop for ClearOwnerFileStagerGuard {
+    fn drop(&mut self) {
+        crate::FlutterOwnerCapabilities::clear_owner_file_stager();
+    }
+}
+
+/// Stages Root-owned media/TTS files into the client app's private cache with matching UID and SELinux label.
+fn install_client_media_stager(uid: u32) -> Result<ClearOwnerFileStagerGuard, String> {
+    let (application, directory) = ensure_client_runtime_dir(uid)?;
+    let cache_dir = directory.join("media_cache");
+    private_dir(&cache_dir)?;
+    chown(&cache_dir, Some(uid), Some(uid)).map_err(|e| e.to_string())?;
+    inherit_application_label(&cache_dir, &application)?;
+    if let Ok(entries) = fs::read_dir(&cache_dir) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let client_prefix = format!("{CLIENT_DATA_DIRECTORY}/");
+    let stager: crate::FlutterOwnerCapabilities::OwnerFileStager = Arc::new(move |source_path: &str| {
+        if source_path.starts_with(&client_prefix)
+            || source_path.starts_with("/sdcard/")
+            || source_path.starts_with("/storage/")
+        {
+            return Ok(source_path.to_owned());
+        }
+        let source = Path::new(source_path);
+        let bytes = fs::read(source)
+            .map_err(|e| format!("Failed to read module media file {source_path}: {e}"))?;
+        let base_name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("media.bin");
+        let safe_name: String = base_name
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' { ch } else { '_' })
+            .collect();
+        let target = cache_dir.join(format!("{}_{}", uuid::Uuid::new_v4(), safe_name));
+        write_private(&target, &bytes)?;
+        chown(&target, Some(uid), Some(uid)).map_err(|e| e.to_string())?;
+        inherit_application_label(&target, &application)?;
+        if let Ok(entries) = fs::read_dir(&cache_dir) {
+            let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let meta = entry.metadata().ok()?;
+                    if !meta.is_file() {
+                        return None;
+                    }
+                    let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    Some((modified, entry.path()))
+                })
+                .collect();
+            if files.len() > 24 {
+                files.sort_by_key(|(modified, _)| *modified);
+                for (_, stale) in files.into_iter().take(files.len() - 24) {
+                    if stale != target {
+                        let _ = fs::remove_file(stale);
+                    }
+                }
+            }
+        }
+        Ok(target.to_string_lossy().into_owned())
+    });
+    crate::FlutterOwnerCapabilities::set_owner_file_stager(stager);
+    Ok(ClearOwnerFileStagerGuard)
+}
+
 /// Enters the privileged platform lifecycle from the shared APK's app_process entry point.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_ModuleMain_runRuntime(
@@ -415,6 +484,7 @@ fn run_core(
     private_dir(&runtime)?;
     private_dir(&workspace)?;
     prepare_environment(module, &user, &runtime, &workspace)?;
+    let _media_stager_guard = install_client_media_stager(client_uid)?;
     let bridge = Arc::new(crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
         runtimeRoot: runtime,
         workspaceRoot: workspace,

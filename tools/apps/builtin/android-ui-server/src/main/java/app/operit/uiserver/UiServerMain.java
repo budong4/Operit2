@@ -2,8 +2,16 @@ package app.operit.uiserver;
 
 import app.operit.windowserver.IUiServer;
 
+import android.app.ActivityOptions;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.net.Uri;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -41,6 +49,9 @@ public final class UiServerMain {
     private final ExecutorService automationWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService captureWorker = Executors.newSingleThreadExecutor();
     private ShellUiAutomation automation;
+    private VirtualDisplay backgroundDisplay;
+    private DisplayOutput backgroundOutput;
+    private final Runnable releaseBackgroundDisplay = this::closeBackgroundDisplay;
     private final IBinder.DeathRecipient death = () -> main.post(this::shutdown);
 
     /** Rejects a misconfigured launcher before starting framework and Binder services. */
@@ -208,9 +219,10 @@ public final class UiServerMain {
         }
         automationWorker.execute(() -> {
             try {
-                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"));
+                boolean finalAttempt = SystemClock.uptimeMillis() >= deadline;
+                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"), finalAttempt);
                 if (page == null) {
-                    if (SystemClock.uptimeMillis() >= deadline)
+                    if (finalAttempt)
                         throw new IllegalStateException("The selected Android display has no accessible application window");
                     main.postDelayed(() -> schedulePage(request, output, lease, deadline), 32);
                     return;
@@ -305,6 +317,10 @@ public final class UiServerMain {
             }, error -> { result.completeExceptionally(error); if (windows.isEmpty()) displayPower.release("windows"); });
             return;
         }
+        if (operation.equals("launch_background_intent")) {
+            launchBackgroundIntent(request, result);
+            return;
+        }
         if (operation.equals("windows")) {
             JSONArray entries = new JSONArray();
             for (DisplayWindow window : windows.values()) entries.put(window.describe());
@@ -382,8 +398,87 @@ public final class UiServerMain {
         automationWorker.shutdown();
     }
 
+    /** Launches an intent onto a headless virtual display so background actions never hijack Display 0. */
+    private void launchBackgroundIntent(JSONObject request, CompletableFuture<JSONObject> result) throws Exception {
+        if (stopping || result.isCancelled()) return;
+        int displayId = ensureBackgroundDisplay();
+        String action = request.getString("action");
+        Intent intent = new Intent(action);
+        String uri = request.optString("uri", "");
+        if (!uri.isEmpty()) intent.setData(Uri.parse(uri));
+        String packageName = request.optString("packageName", "");
+        if (!packageName.isEmpty()) intent.setPackage(packageName);
+        String component = request.optString("component", "");
+        if (!component.isEmpty()) {
+            ComponentName parsed = ComponentName.unflattenFromString(component);
+            if (parsed == null) throw new IllegalArgumentException("Invalid component: " + component);
+            intent.setComponent(parsed);
+        }
+        JSONObject extras = request.optJSONObject("extras");
+        if (extras != null) {
+            java.util.Iterator<String> keys = extras.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                Object value = extras.opt(key);
+                if (value instanceof String str) intent.putExtra(key, str);
+                else if (value instanceof Boolean bool) intent.putExtra(key, bool);
+                else if (value instanceof Integer num) intent.putExtra(key, num);
+                else if (value instanceof Long num) intent.putExtra(key, num);
+                else if (value instanceof Double num) intent.putExtra(key, num);
+            }
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
+        context.launch(intent, options.toBundle());
+        main.removeCallbacks(releaseBackgroundDisplay);
+        main.postDelayed(releaseBackgroundDisplay, 20_000L);
+        result.complete(new JSONObject().put("displayId", displayId));
+    }
+
+    /** Allocates a lightweight headless virtual display backed by DisplayOutput with no floating overlay. */
+    private int ensureBackgroundDisplay() {
+        if (backgroundDisplay != null) return backgroundDisplay.getDisplay().getDisplayId();
+        boolean trusted = context.checkSelfPermission("android.permission.ADD_TRUSTED_DISPLAY")
+                == PackageManager.PERMISSION_GRANTED;
+        int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                | (1 << 8); // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+        if (trusted) {
+            flags |= (1 << 10); // VIRTUAL_DISPLAY_FLAG_TRUSTED
+            if (Build.VERSION.SDK_INT >= 33) flags |= (1 << 11) | (1 << 12) | (1 << 13);
+            if (Build.VERSION.SDK_INT >= 34) flags |= (1 << 14);
+        }
+        DisplayManager displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+        DisplayOutput output = new DisplayOutput(720, 1280, main);
+        VirtualDisplay created = displays.createVirtualDisplay("Operit:background", 720, 1280, 320, output.surface(), flags);
+        if (created == null) {
+            output.close();
+            throw new IllegalStateException("Android rejected headless background display creation");
+        }
+        backgroundOutput = output;
+        backgroundDisplay = created;
+        return created.getDisplay().getDisplayId();
+    }
+
+    /** Releases the headless background display once its transient intent launch has settled. */
+    private void closeBackgroundDisplay() {
+        main.removeCallbacks(releaseBackgroundDisplay);
+        VirtualDisplay display = backgroundDisplay;
+        backgroundDisplay = null;
+        DisplayOutput output = backgroundOutput;
+        backgroundOutput = null;
+        try {
+            if (display != null) display.release();
+        } catch (Exception error) {
+            Log.e("OperitUiServer", "Background display cleanup failed", error);
+        } finally {
+            if (output != null) output.close();
+        }
+    }
+
     /** Destroys native windows and restores panel power after the input worker has finished cleanup. */
     private void finishShutdown() {
+        closeBackgroundDisplay();
         for (DisplayWindow window : new ArrayList<>(windows.values())) {
             try { window.close(); }
             catch (Exception error) { Log.e("OperitUiServer", "Window cleanup failed", error); }

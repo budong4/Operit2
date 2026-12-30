@@ -37,6 +37,25 @@ internal class AndroidUiServer(private val context: Context) {
         return call(requireServer(), JSONObject().put("operation", "launch").put("component", component))
     }
 
+    /** Launches one intent on a headless virtual display so background actions never hijack Display 0. */
+    @Synchronized
+    fun launchBackgroundIntent(
+        action: String,
+        uri: String? = null,
+        packageName: String? = null,
+        component: String? = null,
+        extras: JSONObject? = null,
+    ): JSONObject {
+        val request = JSONObject()
+            .put("operation", "launch_background_intent")
+            .put("action", action)
+        if (!uri.isNullOrBlank()) request.put("uri", uri)
+        if (!packageName.isNullOrBlank()) request.put("packageName", packageName)
+        if (!component.isNullOrBlank()) request.put("component", component)
+        if (extras != null && extras.length() > 0) request.put("extras", extras)
+        return call(requireServer(), request)
+    }
+
     /** Streams full native UI responses without requiring an installed accessibility service. */
     fun executeAutomation(request: JSONObject): JSONObject {
         val endpoint = synchronized(this) { requireServer() }

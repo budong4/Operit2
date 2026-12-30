@@ -1,4 +1,7 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
 
 use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::JavaVM;
@@ -54,22 +57,72 @@ impl AndroidLocalInferenceHost {
     }
 }
 
+struct BlockingSpeechFuture<T> {
+    state: Arc<Mutex<(Option<HostResult<T>>, Option<Waker>)>>,
+}
+
+impl<T> Future for BlockingSpeechFuture<T> {
+    type Output = HostResult<T>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(_) => return Poll::Ready(Err(HostError::new("Android local speech worker state is poisoned"))),
+        };
+        if let Some(result) = guard.0.take() {
+            return Poll::Ready(result);
+        }
+        guard.1 = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// Runs blocking Sherpa-ONNX JNI inference on a dedicated OS thread so Tokio async workers never stall.
+fn runBlockingSpeech<T, F>(work: F) -> BlockingSpeechFuture<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> HostResult<T> + Send + 'static,
+{
+    let state: Arc<Mutex<(Option<HostResult<T>>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
+    let worker_state = state.clone();
+    let spawn_result = std::thread::Builder::new()
+        .name("operit-local-speech".into())
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err(HostError::new("Android local speech worker panicked")));
+            if let Ok(mut guard) = worker_state.lock() {
+                guard.0 = Some(outcome);
+                if let Some(waker) = guard.1.take() {
+                    waker.wake();
+                }
+            }
+        });
+    if let Err(error) = spawn_result {
+        if let Ok(mut guard) = state.lock() {
+            guard.0 = Some(Err(HostError::new(format!(
+                "Failed to spawn Android local speech thread: {error}"
+            ))));
+        }
+    }
+    BlockingSpeechFuture { state }
+}
+
 #[operit_host_api::async_trait]
 impl LocalInferenceHost for AndroidLocalInferenceHost {
-    /// Transcribes one local audio request through the Android Sherpa ONNX host.
+    /// Transcribes one local audio request through the Android Sherpa ONNX host off the async executor.
     async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
-        callLocalInferenceHost("transcribeLocalSpeech", &request)
+        runBlockingSpeech(move || callLocalInferenceHost("transcribeLocalSpeech", &request)).await
     }
 
-    /// Synthesizes one local speech request through the Android Sherpa ONNX host.
+    /// Synthesizes one local speech request through the Android Sherpa ONNX host off the async executor.
     async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {
-        callLocalInferenceHost("synthesizeLocalSpeech", &request)
+        runBlockingSpeech(move || callLocalInferenceHost("synthesizeLocalSpeech", &request)).await
     }
 }
 

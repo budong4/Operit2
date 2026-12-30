@@ -66,6 +66,7 @@ pub(super) fn list(include: bool) -> HostResult<AppListData> {
     Ok(AppListData {
         includesSystemApps: include,
         packages: apps(include)?.into_keys().collect(),
+        apps: Vec::new(),
     })
 }
 fn resolve(name: &str) -> HostResult<PathBuf> {

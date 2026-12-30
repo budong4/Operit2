@@ -1,7 +1,42 @@
 //! Typed owner adapters implementing the existing host capability interfaces.
 //! No platform selection, string heuristics, or alternate backend policy belongs here.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub(crate) type OwnerFileStager = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+fn owner_file_stager_slot() -> &'static Mutex<Option<OwnerFileStager>> {
+    static STAGER: OnceLock<Mutex<Option<OwnerFileStager>>> = OnceLock::new();
+    STAGER.get_or_init(|| Mutex::new(None))
+}
+
+/// Registers a cross-sandbox file stager (used by the Root module daemon to hand files to the client app).
+#[cfg(target_os = "android")]
+pub(crate) fn set_owner_file_stager(stager: OwnerFileStager) {
+    if let Ok(mut guard) = owner_file_stager_slot().lock() {
+        *guard = Some(stager);
+    }
+}
+
+/// Clears the cross-sandbox file stager on module Core shutdown.
+#[cfg(target_os = "android")]
+pub(crate) fn clear_owner_file_stager() {
+    if let Ok(mut guard) = owner_file_stager_slot().lock() {
+        *guard = None;
+    }
+}
+
+/// Stages a Core-private file into an owner-readable location when required by the active runtime boundary.
+fn stage_owner_readable_path(path: &str) -> HostResult<String> {
+    let stager = owner_file_stager_slot()
+        .lock()
+        .map_err(|_| HostError::new("Owner file stager lock is poisoned"))?
+        .clone();
+    match stager {
+        Some(stage) => stage(path).map_err(HostError::new),
+        None => Ok(path.to_owned()),
+    }
+}
 
 pub(crate) use crate::FlutterSystemOperationBridge::{FlutterSystemBindings, FlutterSystemOperationBridge};
 use std::time::Duration;
@@ -165,7 +200,7 @@ pub(crate) async fn ownerRecognizeText(
     quality: OCRQuality,
 ) -> HostResult<String> {
     let payload = RuntimeHostInteractionSystemRecognizeTextPayload {
-        imagePath: source.nativePath()?,
+        imagePath: stage_owner_readable_path(&source.nativePath()?)?,
         language: language.asHostValue().to_string(),
         quality: quality.asHostValue().to_string(),
     };
@@ -195,7 +230,7 @@ pub(crate) async fn ownerBluetooth(
 
 /// Opens an owner-visible file using the installed platform file capability.
 pub(crate) async fn ownerFileOpen(path: &str) -> HostResult<()> {
-    let path = path.to_owned();
+    let path = stage_owner_readable_path(path)?;
     let response = requestOwnerFileOpen(
         RuntimeHostInteractionFileOpenPayload {
             path,
@@ -212,7 +247,7 @@ pub(crate) async fn ownerFileOpen(path: &str) -> HostResult<()> {
 
 /// Shares an owner-visible file using the installed platform sharing capability.
 pub(crate) async fn ownerFileShare(path: &str, title: &str) -> HostResult<()> {
-    let path = path.to_owned();
+    let path = stage_owner_readable_path(path)?;
     let title = title.to_owned();
     let response = requestOwnerFileShare(
         RuntimeHostInteractionFileSharePayload {
@@ -272,7 +307,7 @@ impl FlutterAudioPlaybackHost {
 impl AudioPlaybackHost for FlutterAudioPlaybackHost {
     /// Plays one explicit audio file through the owner.
     async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
-        let path = path.to_owned();
+        let path = stage_owner_readable_path(path)?;
         let result = requestOwnerAudioPlay(
             RuntimeHostInteractionAudioPlayPayload {
                 path,
@@ -287,9 +322,14 @@ impl AudioPlaybackHost for FlutterAudioPlaybackHost {
     }
     /// Plays the exact requested music source.
     async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+        let source = if matches!(request.sourceType.as_str(), "path" | "file") {
+            stage_owner_readable_path(&request.source)?
+        } else {
+            request.source
+        };
         Self::music(RuntimeHostInteractionMusicPlaybackPayload {
             command: "play".to_string(),
-            source: Some(request.source),
+            source: Some(source),
             sourceType: Some(request.sourceType),
             title: request.title,
             artist: request.artist,
@@ -370,8 +410,9 @@ impl TtsPlaybackHost for FlutterTtsPlaybackHost {
     }
     /// Plays an explicit speech audio file.
     async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+        let staged = stage_owner_readable_path(path)?;
         Self::send(RuntimeHostInteractionTtsPlaybackPayload {
-            audioPath: Some(path.to_string()),
+            audioPath: Some(staged),
             interrupt: true,
             ..Self::control("play")
         }).await

@@ -324,9 +324,20 @@ function stableEditor(before: UIPageResultData, current: UIPageResultData): bool
         field.properties?.value === input.properties?.value && sameRegion(before, current, field.bounds);
 }
 
+/** True when an app suppresses accessibility and exposes only a single empty stub node. */
+function opaqueTree(root?: SimplifiedUINode): boolean {
+    if (!root || root.children.length > 0) return false;
+    return !root.className && !root.resourceId && !root.text && !root.contentDesc &&
+        !root.isClickable && (!root.bounds || root.bounds === "[0,0][0,0]");
+}
+
+function hasSemanticTree(page: UIPageResultData): boolean {
+    return !!page.uiElements && !opaqueTree(page.uiElements);
+}
+
 /** A standalone replacement must still target the editor seen by the planner. */
 function guardTyping(action: Action, before: UIPageResultData, current: UIPageResultData): void {
-    if (action.text && (before.uiElements || current.uiElements) &&
+    if (action.text && (hasSemanticTree(before) || hasSemanticTree(current)) &&
         !sameField(focusedField(before.uiElements), focusedField(current.uiElements)))
         throw new RejectedInput("未确认输入框焦点，未发送输入");
 }
@@ -1659,7 +1670,7 @@ export class AutomationSession {
                         (input.properties?.value === previous.text || input.text === previous.text);
                     const panel = action.selector && stableControls(prior, current, action.selector,
                         typed ? input : undefined);
-                    const requireControl = continuation && !liveCell && !!page.uiElements && !!current.uiElements;
+                    const requireControl = continuation && !liveCell && hasSemanticTree(page) && hasSemanticTree(current);
                     const arrow = directional.test(action.line);
                     // A stroke updates position/size readouts in drawing apps.
                     // Continue only while the live controls and visual guard agree.
@@ -1694,7 +1705,7 @@ export class AutomationSession {
                     const sameControls = keyOnEditor || navigationKey || stablePixel || focused || (typed && panel) || liveCell || matched ||
                         (((moving && arrow) || stroke) && stableControls(page, current)) ||
                         (action.text && !readoutChanged && stableEditor(page, current));
-                    if ((editing && (prior.uiElements || current.uiElements) && !focused) ||
+                    if ((editing && (hasSemanticTree(prior) || hasSemanticTree(current)) && !focused) ||
                         (previous?.text && action.selector && !matched && (!typed || !panel)) ||
                         (moving && (!availableKeys(current).includes(action.line.slice(6)) || current.truncated)) ||
                         ((readoutChanged || !samePage(page, current) || requireControl) && !(continuation && panel) && !sameControls)) {

@@ -10,6 +10,103 @@
     },
     "enabledByDefault": true,
     "category": "System",
+    "states": [
+        {
+            "id": "android",
+            "condition": "platform.android",
+            "inheritTools": true,
+            "tools": [
+                {
+                    "name": "usage_advice",
+                    "advice": true,
+                    "parameters": [],
+                    "description": {
+                        "zh": "当前为 Android。播放音乐、切歌/暂停/调音量、打开链接/系统设置、设闹钟/计时器等任务，优先使用本包直达工具（list_media_apps、play_media、media_control、open_uri、set_alarm、set_timer）直接后台执行，不要启动应用到前台反复点击。播放音乐时：若用户未指定软件，先查记忆中是否记录了用户偏好的音乐软件；若无记录，调用 list_media_apps 查看已安装的音乐应用并用 play_media 后台播放，同时将用户默认音乐软件记入记忆方便下次直接调用。",
+                        "en": "Current platform: Android. For music playback, media/volume control, deep links/settings, alarms, and timers, prefer direct native tools (list_media_apps, play_media, media_control, open_uri, set_alarm, set_timer) in the background instead of launching apps and clicking UI. When playing music without an explicit app, check memory for the user's preferred music player first; if unknown, call list_media_apps, play via play_media in the background, and remember the chosen player in memory for future requests."
+                    }
+                },
+                {
+                    "name": "list_media_apps",
+                    "display": { "label": { "zh": "查找音乐应用", "en": "List music apps" }, "icon": "audio" },
+                    "description": {
+                        "zh": "发现手机已安装的音乐和媒体应用（如 Spotify、YouTube Music、网易云音乐等），标明哪些支持后台直达搜索播放。",
+                        "en": "Discover installed music and media apps (e.g. Spotify, YouTube Music) and whether they support direct search-and-play."
+                    },
+                    "parameters": []
+                },
+                {
+                    "name": "play_media",
+                    "display": { "label": { "zh": "后台播放音乐", "en": "Play music" }, "icon": "audio", "targetParameter": "query" },
+                    "description": {
+                        "zh": "直接调用系统媒体直达接口在音乐应用（默认自动选择 Spotify / YouTube Music 等已安装播放器，或传入记住的 package_name）后台搜歌并播放，无需切到前台点击。",
+                        "en": "Directly search and play music in an installed media app (auto-picking Spotify / YouTube Music or the remembered package_name) in the background without foreground UI clicking."
+                    },
+                    "parameters": [
+                        { "name": "query", "description": { "zh": "歌曲名、歌手、风格或歌单关键词；留空则恢复/随机播放。", "en": "Song, artist, genre, or playlist query; omit to resume/play." }, "type": "string", "required": false },
+                        { "name": "package_name", "description": { "zh": "可选，指定音乐应用包名（如 com.spotify.music）；省略时自动选择已安装的优先音乐播放器。", "en": "Optional music app package name (e.g. com.spotify.music); auto-selected if omitted." }, "type": "string", "required": false },
+                        { "name": "artist", "description": { "zh": "可选，歌手名。", "en": "Optional artist name." }, "type": "string", "required": false },
+                        { "name": "title", "description": { "zh": "可选，歌曲标题。", "en": "Optional song title." }, "type": "string", "required": false },
+                        { "name": "album", "description": { "zh": "可选，专辑名。", "en": "Optional album name." }, "type": "string", "required": false },
+                        { "name": "background", "description": { "zh": "是否在后台静默执行（默认 true，不抢占当前前台画面）。", "en": "Run in background without taking over the foreground screen (default true)." }, "type": "boolean", "required": false }
+                    ]
+                },
+                {
+                    "name": "media_control",
+                    "display": { "label": { "zh": "控制媒体播放", "en": "Control media" }, "icon": "audio", "targetParameter": "command" },
+                    "description": {
+                        "zh": "纯后台控制系统媒体播放和音量（播放/暂停/下一首/上一首/停止/音量调节），不切应用、不打扰前台。",
+                        "en": "Control system media playback and music volume in the background without switching apps."
+                    },
+                    "parameters": [
+                        { "name": "command", "description": { "zh": "命令：play | pause | play_pause | next | previous | stop | volume_up | volume_down | mute | unmute | set_volume。", "en": "Command: play | pause | play_pause | next | previous | stop | volume_up | volume_down | mute | unmute | set_volume." }, "type": "string", "required": true },
+                        { "name": "volume_percent", "description": { "zh": "当 command 为 set_volume 时必填，0 到 100 的音量百分比。", "en": "Target music volume percentage (0-100) when command is set_volume." }, "type": "number", "required": false }
+                    ]
+                },
+                {
+                    "name": "open_uri",
+                    "display": { "label": { "zh": "直达链接或页面", "en": "Open URI or intent" }, "icon": "web", "targetParameter": "uri" },
+                    "description": {
+                        "zh": "直接通过 Android Intent / URI Scheme 跳转网页、应用内页（如 spotify:、tel:、weixin://）或系统设置页，跳过逐级菜单点击。",
+                        "en": "Open a URL, app deep link (spotify:, tel:, etc.), or Android settings action directly without menu clicking."
+                    },
+                    "parameters": [
+                        { "name": "uri", "description": { "zh": "目标 URI 或深度链接（如 https://...、spotify:search:...、tel:10086）。", "en": "Target URI or deep link." }, "type": "string", "required": false },
+                        { "name": "action", "description": { "zh": "可选 Android Intent Action（默认 android.intent.action.VIEW，也支持如 android.settings.WIFI_SETTINGS）。", "en": "Optional Android Intent action (defaults to VIEW; also supports settings actions)." }, "type": "string", "required": false },
+                        { "name": "package_name", "description": { "zh": "可选，限定处理该链接的应用包名。", "en": "Optional target application package name." }, "type": "string", "required": false },
+                        { "name": "background", "description": { "zh": "是否在后台执行（默认 false）。", "en": "Execute on headless background display (default false)." }, "type": "boolean", "required": false }
+                    ]
+                },
+                {
+                    "name": "set_alarm",
+                    "display": { "label": { "zh": "设置闹钟", "en": "Set alarm" }, "icon": "time" },
+                    "description": {
+                        "zh": "直接通过系统闹钟接口设置闹钟（默认静默跳过时钟界面）。",
+                        "en": "Create a system alarm directly via Android AlarmClock (skips clock UI by default)."
+                    },
+                    "parameters": [
+                        { "name": "hour", "description": { "zh": "24 小时制小时（0-23）。", "en": "Hour in 24-hour format (0-23)." }, "type": "number", "required": true },
+                        { "name": "minutes", "description": { "zh": "分钟（0-59）。", "en": "Minutes (0-59)." }, "type": "number", "required": true },
+                        { "name": "message", "description": { "zh": "可选，闹钟备注标签。", "en": "Optional alarm label." }, "type": "string", "required": false },
+                        { "name": "days", "description": { "zh": "可选，重复星期数组（1=周日, 2=周一 ... 7=周六）。", "en": "Optional repeat days array (1=Sun .. 7=Sat)." }, "type": "array", "required": false },
+                        { "name": "skip_ui", "description": { "zh": "是否跳过闹钟界面（默认 true）。", "en": "Skip clock UI (default true)." }, "type": "boolean", "required": false }
+                    ]
+                },
+                {
+                    "name": "set_timer",
+                    "display": { "label": { "zh": "设置倒计时", "en": "Set timer" }, "icon": "time" },
+                    "description": {
+                        "zh": "直接通过系统时钟接口启动倒计时（默认静默跳过时钟界面）。",
+                        "en": "Start a system countdown timer directly via Android AlarmClock (skips clock UI by default)."
+                    },
+                    "parameters": [
+                        { "name": "seconds", "description": { "zh": "倒计时总秒数（正整数）。", "en": "Timer duration in seconds." }, "type": "number", "required": true },
+                        { "name": "message", "description": { "zh": "可选，倒计时标签。", "en": "Optional timer label." }, "type": "string", "required": false },
+                        { "name": "skip_ui", "description": { "zh": "是否跳过时钟界面（默认 true）。", "en": "Skip clock UI (default true)." }, "type": "boolean", "required": false }
+                    ]
+                }
+            ]
+        }
+    ],
     "tools": [
         { "name": "get_system_setting", "display": {"label": {"zh": "读取系统设置", "en": "Read system setting"}, "targetParameter": "setting"}, "description": { "zh": "获取系统设置。", "en": "Get a system setting." }, "parameters": [
             { "name": "setting", "description": { "zh": "设置名称。", "en": "Setting name." }, "type": "string", "required": true },
@@ -394,6 +491,101 @@ async function get_device_info(_params: EmptyParams): Promise<ToolResponse> {
     return { success: true, message: "成功获取设备信息", data: result };
 }
 
+/** Invokes one platform-native direct action through the internal direct_action tool. */
+async function invokeDirectAction(action: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const raw = await toolCall("direct_action", {
+        action,
+        params_json: JSON.stringify(params),
+    });
+    if (typeof raw === "string") {
+        return JSON.parse(raw) as Record<string, unknown>;
+    }
+    return (raw ?? {}) as Record<string, unknown>;
+}
+
+/** Lists installed music/media players and their direct-play support on Android. */
+async function list_media_apps(_params: EmptyParams): Promise<ToolResponse> {
+    const data = await invokeDirectAction("list_media_apps", {});
+    return { success: true, message: "已扫描设备上的音乐和媒体应用", data };
+}
+
+/** Plays or searches music directly in an installed Android media player without foreground UI clicking. */
+async function play_media(params: {
+    query?: string;
+    package_name?: string;
+    artist?: string;
+    title?: string;
+    album?: string;
+    background?: boolean;
+}): Promise<ToolResponse> {
+    const payload: Record<string, unknown> = {
+        background: params.background ?? true,
+    };
+    if (params.query !== undefined) payload.query = params.query;
+    if (params.package_name !== undefined) payload.package_name = params.package_name;
+    if (params.artist !== undefined) payload.artist = params.artist;
+    if (params.title !== undefined) payload.title = params.title;
+    if (params.album !== undefined) payload.album = params.album;
+    const data = await invokeDirectAction("play_media", payload);
+    const appName = typeof data.appName === "string" ? data.appName : String(data.packageName ?? "音乐应用");
+    const mode = data.executionMode === "background_virtual_display" ? "已在后台通过" : "已通过";
+    const queryText = typeof data.query === "string" && data.query.trim() ? `播放「${data.query}」` : "开始播放";
+    return { success: true, message: `${mode} ${appName} ${queryText}`, data };
+}
+
+/** Controls system media playback or music volume in the background. */
+async function media_control(params: { command: string; volume_percent?: number }): Promise<ToolResponse> {
+    const payload: Record<string, unknown> = { command: params.command };
+    if (params.volume_percent !== undefined) payload.volume_percent = params.volume_percent;
+    const data = await invokeDirectAction("media_control", payload);
+    return { success: true, message: `已执行媒体控制：${params.command}`, data };
+}
+
+/** Opens a URI, app deep link, or Android settings action directly. */
+async function open_uri(params: {
+    uri?: string;
+    action?: string;
+    package_name?: string;
+    background?: boolean;
+}): Promise<ToolResponse> {
+    const payload: Record<string, unknown> = { background: params.background ?? false };
+    if (params.uri !== undefined) payload.uri = params.uri;
+    if (params.action !== undefined) payload.action = params.action;
+    if (params.package_name !== undefined) payload.package_name = params.package_name;
+    const data = await invokeDirectAction("open_uri", payload);
+    return { success: true, message: "已直接跳转目标页面", data };
+}
+
+/** Creates a system alarm directly through Android AlarmClock. */
+async function set_alarm(params: {
+    hour: number;
+    minutes: number;
+    message?: string;
+    days?: number[];
+    skip_ui?: boolean;
+}): Promise<ToolResponse> {
+    const payload: Record<string, unknown> = {
+        hour: params.hour,
+        minutes: params.minutes,
+        skip_ui: params.skip_ui ?? true,
+    };
+    if (params.message !== undefined) payload.message = params.message;
+    if (params.days !== undefined) payload.days = params.days;
+    const data = await invokeDirectAction("set_alarm", payload);
+    return { success: true, message: `已设置 ${String(params.hour).padStart(2, "0")}:${String(params.minutes).padStart(2, "0")} 闹钟`, data };
+}
+
+/** Starts a system countdown timer directly through Android AlarmClock. */
+async function set_timer(params: { seconds: number; message?: string; skip_ui?: boolean }): Promise<ToolResponse> {
+    const payload: Record<string, unknown> = {
+        seconds: params.seconds,
+        skip_ui: params.skip_ui ?? true,
+    };
+    if (params.message !== undefined) payload.message = params.message;
+    const data = await invokeDirectAction("set_timer", payload);
+    return { success: true, message: `已启动 ${params.seconds} 秒倒计时`, data };
+}
+
 /** Completes a package tool call and reports unexpected errors. */
 async function completeTool<P>(func: (params: P) => Promise<ToolResponse>, params: P): Promise<void> {
     try {
@@ -449,4 +641,10 @@ exports.bluetooth_ble_write_and_read_characteristic = (params: BleWriteAndReadPa
 exports.bluetooth_ble_subscribe_characteristic = (params: BleSubscribeParams) => completeTool(bluetooth_ble_subscribe_characteristic, params);
 exports.bluetooth_ble_read_notifications = (params: BleReadNotificationsParams) => completeTool(bluetooth_ble_read_notifications, params);
 exports.get_device_info = (params: EmptyParams) => completeTool(get_device_info, params);
+exports.list_media_apps = (params: EmptyParams) => completeTool(list_media_apps, params);
+exports.play_media = (params: { query?: string; package_name?: string; artist?: string; title?: string; album?: string; background?: boolean }) => completeTool(play_media, params);
+exports.media_control = (params: { command: string; volume_percent?: number }) => completeTool(media_control, params);
+exports.open_uri = (params: { uri?: string; action?: string; package_name?: string; background?: boolean }) => completeTool(open_uri, params);
+exports.set_alarm = (params: { hour: number; minutes: number; message?: string; days?: number[]; skip_ui?: boolean }) => completeTool(set_alarm, params);
+exports.set_timer = (params: { seconds: number; message?: string; skip_ui?: boolean }) => completeTool(set_timer, params);
 exports.main = main;

@@ -23,5 +23,6 @@ const labels = {
 
 /** Resolves the current host locale for the overlay and its permission prompt. */
 export function strings() {
-  return labels[getLang().split(/[-_]/)[0] as keyof typeof labels];
+  const code = (typeof getLang === "function" ? getLang() : "zh").split(/[-_]/)[0] as keyof typeof labels;
+  return labels[code] ?? labels.en;
 }

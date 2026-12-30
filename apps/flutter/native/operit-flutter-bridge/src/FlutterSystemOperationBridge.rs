@@ -154,4 +154,12 @@ impl SystemOperationHost for FlutterSystemOperationBridge {
     ) -> HostResult<String> {
         (self.bindings.recognition)(path, language, quality).await
     }
+    /// Forwards platform-native direct actions to the underlying system host.
+    async fn executeDirectAction(
+        &self,
+        action: &str,
+        params: serde_json::Value,
+    ) -> HostResult<serde_json::Value> {
+        self.host.executeDirectAction(action, params).await
+    }
 }

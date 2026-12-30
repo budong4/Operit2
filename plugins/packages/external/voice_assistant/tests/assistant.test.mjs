@@ -167,3 +167,93 @@ test('capture errors restore the overlay without retaining a screenshot', async 
   assert.equal(assistant.snapshot().preview, null);
   assert.equal(assistant.snapshot().error, 'capture denied');
 });
+
+/** Verifies live streaming progress steps, incremental step narration and deduplicated final speech. */
+test('streams live tool steps and narrates intermediate progress without repeating spoken prose', async () => {
+  const spoken = [];
+  const snapshots = [];
+  const recording = Promise.withResolvers();
+  globalThis.getLang = () => 'zh-CN';
+  globalThis.ToolPkg = {
+    ui: {
+      floatingWindows: {
+        record: () => recording.promise,
+        finishRecording: () => recording.resolve({ audio: [1] }),
+      },
+    },
+  };
+  globalThis.Tools = {
+    Stt: { transcribe: async () => ({ text: '放一首晴天' }) },
+    Chat: {
+      listChats: async () => ({ currentChatId: 'chat-stream' }),
+      sendMessageStreaming: async function* () {
+        yield {
+          type: 'part',
+          parts: [
+            { partId: 'm1', kind: 'markdown', content: '我先帮你用 **Spotify** 后台播放晴天。', incomplete: false },
+            {
+              partId: 'c1',
+              kind: 'tool_call',
+              toolCallId: 'call-1',
+              toolName: 'package_proxy',
+              arguments: { values: { tool_name: { text: 'system_tools:play_media' }, params: { text: '{"query":"晴天"}' } } },
+              incomplete: false,
+            },
+          ],
+        };
+        yield {
+          type: 'part',
+          parts: [
+            { partId: 'm1', kind: 'markdown', content: '我先帮你用 **Spotify** 后台播放晴天。', incomplete: false },
+            {
+              partId: 'c1',
+              kind: 'tool_call',
+              toolCallId: 'call-1',
+              toolName: 'package_proxy',
+              arguments: { values: { tool_name: { text: 'system_tools:play_media' }, params: { text: '{"query":"晴天"}' } } },
+              incomplete: false,
+            },
+            {
+              partId: 'r1',
+              kind: 'tool_result',
+              toolCallId: 'call-1',
+              toolName: 'package_proxy',
+              attributes: { status: 'success' },
+              content: '{"ok":true}',
+              incomplete: false,
+            },
+            { partId: 'm2', kind: 'markdown', content: '已经在后台为你播放晴天啦！', incomplete: false },
+          ],
+        };
+        yield {
+          type: 'completed',
+          result: {
+            outcome: { type: 'committed' },
+            aiResponse: '我先帮你用 **Spotify** 后台播放晴天。\n\n已经在后台为你播放晴天啦！',
+            sentAt: 42,
+          },
+        };
+      },
+    },
+    Tts: {
+      speak: async request => { spoken.push(request.text); },
+      cancel: async () => true,
+    },
+  };
+
+  const assistant = new Assistant(state => snapshots.push(structuredClone(state)));
+  await assistant.primary();
+  await assistant.primary();
+  await new Promise(resolve => setTimeout(resolve, 20));
+
+  const runningSnap = snapshots.find(s => s.steps.some(step => step.status === 'running'));
+  assert.ok(runningSnap, 'expected live running step snapshot');
+  assert.equal(runningSnap.steps[0].label, '后台播放音乐');
+  assert.equal(runningSnap.steps[0].detail, '晴天');
+  assert.equal(assistant.snapshot().phase, 'done');
+  assert.equal(assistant.snapshot().steps[0].status, 'done');
+  assert.deepEqual(spoken, [
+    '我先帮你用 Spotify 后台播放晴天。',
+    '已经在后台为你播放晴天啦！',
+  ]);
+});

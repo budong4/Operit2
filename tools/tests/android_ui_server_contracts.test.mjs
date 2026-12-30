@@ -264,13 +264,17 @@ test('authorized shell automation uses a private streamed endpoint and never req
 test('one page read waits only for a live virtual display to publish its next root', () => {
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
   const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
-  const read = shell.slice(shell.indexOf('JSONObject pageSnapshot('), shell.indexOf('private AccessibilityNodeInfo root('));
+  const read = shell.slice(shell.indexOf('JSONObject pageSnapshot(JSONObject parameters, boolean allowUnsettled)'), shell.indexOf('private AccessibilityNodeInfo root('));
   assert.match(read, /hosted = id == null && display != Display\.DEFAULT_DISPLAY/);
   assert.match(read, /hosted && screen == null/);
+  assert.match(read, /window\.getBoundsInScreen\(windowBounds\)/);
   assert.match(read, /root\.getBoundsInScreen\(bounds\)/);
-  assert.match(read, /metrics\.widthPixels, metrics\.heightPixels\)\.contains\(bounds\)/);
+  assert.match(read, /new Rect\(0, 0, metrics\.widthPixels, metrics\.heightPixels\)/);
+  assert.match(read, /displayRect\.contains\(windowBounds\)/);
+  assert.match(read, /displayRect\.contains\(bounds\)/);
+  assert.match(read, /opaqueRootReady = windowReady && isOpaqueRoot\(root, bounds\)/);
   assert.match(read, /Build\.VERSION\.SDK_INT >= 34\) semantic\(\)\.clearCache\(\)/);
-  assert.ok(read.indexOf('contains(bounds)') < read.indexOf('node(root, target.origin)'));
+  assert.ok(read.indexOf('displayRect.contains(bounds)') < read.indexOf('node(root, target.origin)'));
   assert.match(read, /selectWindow\(windows, id, display\)/);
   assert.match(read, /window\.getRoot\(\)/);
   assert.equal(read.match(/windows\(\)/g)?.length, 1);
@@ -280,6 +284,12 @@ test('one page read waits only for a live virtual display to publish its next ro
   assert.match(pending, /SystemClock\.uptimeMillis\(\) >= deadline/);
   assert.match(pending, /main\.postDelayed\(\(\) -> schedulePage\(request, output, lease, deadline\)/);
   assert.doesNotMatch(pending, /Thread\.sleep|automation\.execute/);
+  const focus = shell.slice(shell.indexOf('private void focus('), shell.indexOf('private boolean focusNode('));
+  assert.match(focus, /selected\.isFocused\(\) \|\| selected\.isActive\(\)/);
+  assert.doesNotMatch(focus, /Android rejected focus for the selected window/);
+  const replace = shell.slice(shell.indexOf('private void replaceText('), shell.indexOf('private void findInputs('));
+  assert.match(replace, /pasteText\(target\.display, text\)/);
+  assert.match(replace, /KeyEvent\.KEYCODE_PASTE/);
 });
 
 test('a shell tap posts an ordered down and up without a hold interval', () => {

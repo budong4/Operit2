@@ -51,8 +51,8 @@
         {
             "name": "usage_advice",
             "description": {
-                "zh": "列出窗口，选择或切换目标，然后读取界面、执行操作。截图、界面树和输入使用目标窗口的同一坐标系。完成后释放控制。",
-                "en": "List windows, select or switch the target, then inspect and operate it. Screenshots, UI trees and input share the target window coordinate system. Release control when finished."
+                "zh": "如果任务可以通过 system_tools 的原生直达工具完成（如 play_media 放歌、media_control 媒体控制、open_uri 深度链接、set_alarm/set_timer 闹钟计时），优先直接调用直达工具，不要打开应用点来点去。确需操作界面时，先查 list_installed_apps 核对应用显示名称 appName 与包名，再启动并选择窗口读取界面、执行操作，完成后释放控制。",
+                "en": "Prefer direct native tools in system_tools (play_media, media_control, open_uri, set_alarm, set_timer) over opening apps and clicking UI whenever possible. When UI automation is needed, check list_installed_apps (appName + packageName) instead of guessing, list/select the target window, inspect and operate it, and release control when finished."
             },
             "parameters": [],
             "advice": true,
@@ -82,8 +82,8 @@
         {
             "name": "list_installed_apps",
             "description": {
-                "zh": "查找应用的系统标识。将返回的原始标识用于 package_name，不要猜显示名称。",
-                "en": "Discover application IDs. Use the returned identifier verbatim as package_name."
+                "zh": "查找已安装应用（包含显示名称 appName 与系统包名 packageName）。先按 appName 确认目标应用，将对应的 packageName 原样传给 app_launch，绝不猜测或乱选包名。",
+                "en": "Discover installed applications with human-readable appName and packageName. Match by appName and pass the exact packageName to app_launch; never guess package IDs."
             },
             "parameters": [
                 {

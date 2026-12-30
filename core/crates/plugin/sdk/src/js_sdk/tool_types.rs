@@ -112,6 +112,7 @@ pub struct ToolResultMap {
     pub list_installed_apps: AppListData,
     pub start_app: AppOperationData,
     pub stop_app: AppOperationData,
+    pub direct_action: String,
     pub device_info: DeviceInfoResultData,
     pub get_notifications: NotificationData,
     pub get_app_usage_time: AppUsageTimeResultData,

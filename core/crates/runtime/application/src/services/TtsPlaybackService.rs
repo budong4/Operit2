@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 #[path = "ConfiguredTtsPlayback.rs"]
 mod configured_playback;
-use configured_playback::{cancel_configured_speech, replace_playback, start_configured_speech, SpeechStart};
+use configured_playback::{
+    cancel_configured_speech, replace_playback, start_configured_speech, start_pipelined_speech,
+    SegmentPrepare, SpeechStart,
+};
 
 use operit_host_api::{TtsPlaybackHost, TtsPlaybackRequest, TtsPlaybackStatus};
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
@@ -15,6 +18,7 @@ use operit_model::TtsConfig::{
     TtsConfig, TtsHostPlaybackResult, TtsPlaybackResult, TtsProviderType,
 };
 use operit_util::TtsCleaner::TtsCleaner;
+use operit_util::TtsSegmenter::TtsSegmenter;
 
 #[derive(Clone)]
 /// Coordinates generated audio playback and host TTS playback controls.
@@ -131,36 +135,104 @@ impl TtsPlaybackService {
             .hostRuntimeTaskSchedulerHost
             .clone()
             .ok_or("HostRuntimeTaskSchedulerHost is required for configured TTS playback")?;
-        let synthesis = super::TtsSynthesisService::TtsSynthesisService::getInstance(context);
-        let status = start_configured_speech(
-            host,
-            scheduler,
-            interrupt,
-            waitForCompletion,
-            playbackKey,
-            Box::new(move || Box::pin(async move {
-                if system {
-                    let request = systemSpeechRequest(config, text, interrupt, pitch);
-                    let start: SpeechStart = Box::new(move |host| {
-                        Box::pin(async move { host.speakText(request).await.map_err(|error| error.to_string()) })
-                    });
-                    return Ok(vec![start]);
-                }
-                let audio = synthesis.synthesizeWithResolvedConfig(&config.id, &config, &text).await?;
-                audio
-                    .audioPaths
-                    .into_iter()
-                    .map(|path| {
-                        let file = playback.filesystem.fileResource(None, &path)?;
+        if system {
+            let status = start_configured_speech(
+                host,
+                scheduler,
+                interrupt,
+                waitForCompletion,
+                playbackKey,
+                Box::new(move || {
+                    Box::pin(async move {
+                        let request = systemSpeechRequest(config, text, interrupt, pitch);
                         let start: SpeechStart = Box::new(move |host| {
-                            Box::pin(async move { host.playFile(&file).await.map_err(|error| error.to_string()) })
+                            Box::pin(async move {
+                                host.speakText(request)
+                                    .await
+                                    .map_err(|error| error.to_string())
+                            })
                         });
-                        Ok(start)
+                        Ok(vec![start])
                     })
-                    .collect()
-            })),
-        )
-        .await?;
+                }),
+            )
+            .await?;
+            return Ok(ttsHostPlaybackResult(status));
+        }
+        let isLocal = TtsProviderType::normalize(&config.providerType) == TtsProviderType::LOCAL_MODEL;
+        let synthesis = super::TtsSynthesisService::TtsSynthesisService::getInstance(context);
+        let status = if isLocal {
+            let segments = TtsSegmenter::segmentForStreaming(&text, 60, 140);
+            if segments.is_empty() {
+                return Err("TTS provider returned no audio segments".into());
+            }
+            let prepares: Vec<SegmentPrepare> = segments
+                .into_iter()
+                .enumerate()
+                .map(|(index, segment)| {
+                    let synthesis = synthesis.clone();
+                    let playback = playback.clone();
+                    let config = config.clone();
+                    let prepare: SegmentPrepare = Box::new(move || {
+                        Box::pin(async move {
+                            let (path, _) = synthesis
+                                .synthesizeSingleSegment(&config.id, &config, &segment, index)
+                                .await?;
+                            let file = playback.filesystem.fileResource(None, &path)?;
+                            let start: SpeechStart = Box::new(move |host| {
+                                Box::pin(async move {
+                                    host.playFile(&file)
+                                        .await
+                                        .map_err(|error| error.to_string())
+                                })
+                            });
+                            Ok(start)
+                        })
+                    });
+                    prepare
+                })
+                .collect();
+            start_pipelined_speech(
+                host,
+                scheduler,
+                interrupt,
+                waitForCompletion,
+                playbackKey,
+                prepares,
+            )
+            .await?
+        } else {
+            start_configured_speech(
+                host,
+                scheduler,
+                interrupt,
+                waitForCompletion,
+                playbackKey,
+                Box::new(move || {
+                    Box::pin(async move {
+                        let result = synthesis
+                            .synthesizeWithResolvedConfig(&config.id, &config, &text)
+                            .await?;
+                        result
+                            .audioPaths
+                            .into_iter()
+                            .map(|path| {
+                                let file = playback.filesystem.fileResource(None, &path)?;
+                                let start: SpeechStart = Box::new(move |host| {
+                                    Box::pin(async move {
+                                        host.playFile(&file)
+                                            .await
+                                            .map_err(|error| error.to_string())
+                                    })
+                                });
+                                Ok(start)
+                            })
+                            .collect::<Result<Vec<_>, String>>()
+                    })
+                }),
+            )
+            .await?
+        };
         Ok(ttsHostPlaybackResult(status))
     }
 

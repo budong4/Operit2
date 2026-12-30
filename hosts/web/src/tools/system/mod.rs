@@ -120,6 +120,7 @@ impl SystemOperationHost for WebSystemOperationHost {
                 Reflect::get(&value, &JsValue::from_str("packages")).map_err(js_error)?,
                 "packages",
             )?,
+            apps: Vec::new(),
         })
     }
 

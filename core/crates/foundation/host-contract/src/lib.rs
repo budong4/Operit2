@@ -3080,9 +3080,21 @@ pub struct AppOperationData {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppListEntry {
+    pub packageName: String,
+    pub appName: String,
+    #[serde(default)]
+    pub isSystemApp: bool,
+    #[serde(default)]
+    pub launchable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppListData {
     pub includesSystemApps: bool,
     pub packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppListEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3904,6 +3916,16 @@ pub trait SystemOperationHost: Send + Sync {
         language: OCRLanguage,
         quality: OCRQuality,
     ) -> HostResult<String>;
+    /// Executes a platform-native direct action (such as media playback, URI dispatch, or alarms) without UI clicking.
+    async fn executeDirectAction(
+        &self,
+        action: &str,
+        _params: Value,
+    ) -> HostResult<Value> {
+        Err(HostError::new(format!(
+            "Direct system action '{action}' is not supported by this host"
+        )))
+    }
 }
 
 /// Owns a sequential append handle for a file managed exclusively by its caller.
