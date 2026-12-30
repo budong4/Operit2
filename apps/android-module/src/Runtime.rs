@@ -85,7 +85,8 @@ fn install_client_media_stager(uid: u32) -> Result<ClearOwnerFileStagerGuard, St
                 .collect();
             if files.len() > 24 {
                 files.sort_by_key(|(modified, _)| *modified);
-                for (_, stale) in files.into_iter().take(files.len() - 24) {
+                let excess = files.len() - 24;
+                for (_, stale) in files.into_iter().take(excess) {
                     if stale != target {
                         let _ = fs::remove_file(stale);
                     }

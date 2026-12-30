@@ -71,10 +71,9 @@ internal class AndroidDirectActions(
         val directHandlers = linkedMapOf<String, String>()
         for (info in pm.queryIntentActivities(searchIntent, PackageManager.MATCH_DEFAULT_ONLY)) {
             val activity = info.activityInfo ?: continue
-            directHandlers.putIfAbsent(
-                activity.packageName,
-                ComponentName(activity.packageName, activity.name).flattenToString(),
-            )
+            directHandlers.getOrPut(activity.packageName) {
+                ComponentName(activity.packageName, activity.name).flattenToString()
+            }
         }
         val browserPackages = pm.queryIntentServices(Intent(MEDIA_BROWSER_ACTION), 0)
             .mapNotNull { it.serviceInfo?.packageName }
