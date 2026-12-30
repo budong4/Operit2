@@ -18,7 +18,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
         val file = File(activity.filesDir, "host-runtime/client.json")
         check(file.isFile) { "Module is not ready: the private client endpoint is missing" }
         val value = JSONObject(file.readText())
-        check(value.getInt("protocol") == 1) { "Incompatible module protocol" }
+        check(value.getInt("protocol") == 2) { "Incompatible module protocol" }
         deployment = value
         return value
     }

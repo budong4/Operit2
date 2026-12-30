@@ -22,7 +22,7 @@ use sha2::Sha256;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 32;
 const MAX_CONNECTIONS: usize = 16;
-const PROTOCOL: u32 = 2;
+pub(crate) const PROTOCOL: u32 = 2;
 type Control = Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
 type WireRequest = (u32, i64, serde_bytes::ByteBuf, Vec<serde_bytes::ByteBuf>);
 type WireFrame = (serde_bytes::ByteBuf, Vec<serde_bytes::ByteBuf>);

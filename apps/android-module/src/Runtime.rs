@@ -388,7 +388,7 @@ fn run_core(
     OsRng.fill_bytes(&mut random);
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let endpoint = ModuleEndpoint {
-        protocol: 1,
+        protocol: crate::LocalRuntimeTransport::PROTOCOL,
         port: listener.local_addr().map_err(|e| e.to_string())?.port(),
         token: token.clone(),
         bootstrap: bootstrap.clone(),
