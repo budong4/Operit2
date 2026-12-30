@@ -33,17 +33,62 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame>
   /// Keeps toolbar state consistent with the current native bounds.
   bool get _fullscreen => _layout == FloatingWindowLayout.fullscreen;
   Size? _dockedDisplay;
+  Size? _cachedFullDisplay;
 
   /// Reads the display behind the window, independent of the current view height.
   Size get _displaySize {
-    final display = View.of(context).display;
-    return display.size / display.devicePixelRatio;
+    final view = View.of(context);
+    final display = view.display;
+    final displayDpr = display.devicePixelRatio > 0
+        ? display.devicePixelRatio
+        : (view.devicePixelRatio > 0 ? view.devicePixelRatio : 1.0);
+    final fromDisplay = display.size / displayDpr;
+    if (fromDisplay.width >= 32 && fromDisplay.height >= 32) {
+      _cachedFullDisplay = fromDisplay;
+      return fromDisplay;
+    }
+    return Size.zero;
+  }
+
+  /// Resolves valid logical display bounds, falling back to full-display view/native bounds
+  /// when a standalone Android overlay engine has not received Flutter display metrics yet.
+  Future<Size> _resolveDisplaySize() async {
+    final local = _displaySize;
+    if (local.width >= 32 && local.height >= 32) {
+      return local;
+    }
+    final cached = _cachedFullDisplay;
+    if (cached != null && cached.width >= 32 && cached.height >= 32) {
+      return cached;
+    }
+    if (_fullscreen) {
+      final view = View.of(context);
+      final viewDpr = view.devicePixelRatio > 0 ? view.devicePixelRatio : 1.0;
+      final fromView = view.physicalSize / viewDpr;
+      if (fromView.width >= 32 && fromView.height >= 32) {
+        _cachedFullDisplay = fromView;
+        return fromView;
+      }
+      final bounds = await FloatingWindows.currentBounds(widget.launch);
+      final width = (bounds.width ?? 0).toDouble();
+      final height = (bounds.height ?? 0).toDouble();
+      if (width >= 32 && height >= 32) {
+        final size = Size(width, height);
+        _cachedFullDisplay = size;
+        return size;
+      }
+    }
+    return const Size(360, 720);
   }
 
   /// Repositions a docked surface when the display rotates or changes density.
   @override
   void didChangeMetrics() {
-    if (_dockedDisplay != null && _dockedDisplay != _displaySize) {
+    final current = _displaySize;
+    if (_dockedDisplay != null &&
+        current.width >= 32 &&
+        current.height >= 32 &&
+        _dockedDisplay != current) {
       unawaited(setLayout(_layout));
     }
   }
@@ -84,9 +129,10 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame>
     if (!mounted) throw StateError('Window content has closed');
     final display = switch (layout) {
       FloatingWindowLayout.bottomHalf ||
-      FloatingWindowLayout.bubble => _displaySize,
+      FloatingWindowLayout.bubble => await _resolveDisplaySize(),
       _ => null,
     };
+    if (!mounted) throw StateError('Window content has closed');
     if (layout == _layout && display == _dockedDisplay) return;
     final fullscreen = layout == FloatingWindowLayout.fullscreen;
     setState(() {
@@ -101,8 +147,8 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame>
       final options = switch (display) {
         final Size size when layout == FloatingWindowLayout.bubble =>
           FloatingWindowOptions(
-            x: size.width - side - 12,
-            y: size.height - side - 80,
+            x: (size.width - side - 12).clamp(0.0, 4096.0),
+            y: (size.height - side - 80).clamp(0.0, 4096.0),
             width: side,
             height: side,
             draggable: true,
@@ -110,8 +156,8 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame>
         final Size size => FloatingWindowOptions(
           x: 0,
           y: size.height / 2,
-          width: size.width,
-          height: size.height / 2,
+          width: size.width.clamp(16.0, 4096.0),
+          height: (size.height / 2).clamp(16.0, 4096.0),
           draggable: false,
         ),
         null when fullscreen => const FloatingWindowOptions(draggable: false),

@@ -85,19 +85,24 @@ class VoiceAssistService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RELEASE_FOREGROUND) {
+        if (intent == null || intent.action != ACTION_TRIGGER_ASSISTANT) {
             stopForegroundSession()
             return START_NOT_STICKY
         }
 
         promoteForegroundIfPossible()
-        val source = intent?.getStringExtra(EXTRA_WAKE_SOURCE) ?: "service"
+        val source = intent.getStringExtra(EXTRA_WAKE_SOURCE) ?: "service"
         Log.i(TAG, "Zero-Activity voice wake received: source=$source micFgs=$microphoneForegroundActive")
         OperitHeadlessHost.triggerSilentSystemAssistant(applicationContext)
 
         mainHandler.removeCallbacks(idleTimeoutRunnable)
         mainHandler.postDelayed(idleTimeoutRunnable, IDLE_TIMEOUT_MS)
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        stopForegroundSession()
     }
 
     private fun promoteForegroundIfPossible() {

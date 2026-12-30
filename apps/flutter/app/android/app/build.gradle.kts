@@ -430,14 +430,26 @@ androidComponents {
             "profile", "release" -> "release"
             else -> throw GradleException("Unsupported Android Rust build type: ${variant.buildType}")
         }
+        val operitSkipRust = providers.gradleProperty("operitSkipRust").orNull?.equals("true", ignoreCase = true) == true
         val cargoBuildOperitFlutterBridgeTasks = selectedOperitRustTargets.map { target ->
             val abiTaskSuffix = target.abi.replace("-", "").replace("_", "")
             val bridgeLibrary = operitBridgeCrate.resolve(
                 "target/${target.rustTarget}/$rustProfile/liboperit_flutter_bridge.so",
             )
             tasks.register<Exec>("cargoBuildOperitFlutterBridge$variantTaskSuffix$abiTaskSuffix") {
-                dependsOn(syncOperitPlugins)
-                dependsOn(prepareOperitAndroidV8Tasks.getValue(target))
+                if (!operitSkipRust) {
+                    dependsOn(syncOperitPlugins)
+                    dependsOn(prepareOperitAndroidV8Tasks.getValue(target))
+                }
+                onlyIf {
+                    if (!operitSkipRust) return@onlyIf true
+                    val localLlm = bridgeLibrary.parentFile.resolve("liboperit_local_llm.so")
+                    if (!bridgeLibrary.isFile || !localLlm.isFile) {
+                        throw GradleException("operitSkipRust=true requires existing prebuilt .so files: $bridgeLibrary and $localLlm")
+                    }
+                    logger.lifecycle("Skipping Rust rebuild (operitSkipRust=true), reusing ${bridgeLibrary.absolutePath}")
+                    false
+                }
                 val clangPrefix = target.rustTarget
                 val apiLevel = android.defaultConfig.minSdk
                     ?: throw GradleException("Android minSdk is required for the Rust toolchain")

@@ -123,9 +123,6 @@ void main(List<String> arguments) async {
         IncomingAttachmentService.instance.initialize();
         final runtimeStopwatch = Stopwatch()..start();
         await RuntimeBootstrapManager.instance.initialize();
-        NotificationActivationService.instance.installHeadlessAssistantHandler(
-          _triggerHeadlessSystemAssistant,
-        );
         ClientLogger.v(
           'runtime bootstrap initialized elapsedMs=${runtimeStopwatch.elapsedMilliseconds}',
           tag: _appStartupLogTag,
@@ -165,11 +162,6 @@ void main(List<String> arguments) async {
               );
               switch (windowArguments) {
                 case MainWindowArguments():
-                  // Only the main window owns Android's Activity platform handler.
-                  // Overlay engines cannot complete SystemChrome requests.
-                  await SystemChrome.setEnabledSystemUIMode(
-                    SystemUiMode.edgeToEdge,
-                  );
                   if (!clientOnly) {
                     await OperitKeepAlive.instance.initialize(
                       KeepAliveOptions(
@@ -183,6 +175,10 @@ void main(List<String> arguments) async {
                   CoreApplicationService.instance.initialize(
                     ownsRuntime: !clientOnly,
                   );
+                  NotificationActivationService.instance
+                      .installHeadlessAssistantHandler(
+                        _triggerHeadlessSystemAssistant,
+                      );
                   ClientLogger.v(
                     'core application initialize dispatched elapsedMs=${coreStopwatch.elapsedMilliseconds}',
                     tag: _appStartupLogTag,
@@ -190,6 +186,14 @@ void main(List<String> arguments) async {
                   );
                   _runMainWindow();
                   applicationStarted = true;
+                  // Headless Service startup has no attached Activity/PlatformPlugin yet,
+                  // so never block startup awaiting SystemChrome; MainActivity also enables
+                  // edge-to-edge natively in onCreate().
+                  unawaited(
+                    SystemChrome.setEnabledSystemUIMode(
+                      SystemUiMode.edgeToEdge,
+                    ),
+                  );
                 case final DetachedChatWindowArguments detachedArguments:
                   _runDetachedChatWindow(detachedArguments);
                   applicationStarted = true;

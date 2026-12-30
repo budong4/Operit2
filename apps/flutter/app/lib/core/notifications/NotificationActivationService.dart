@@ -74,7 +74,9 @@ class NotificationActivationService {
       case 'open_application':
         return;
       case 'system_assistant':
-        _queuedChatIds.add(null);
+        if (!_queuedChatIds.contains(null)) {
+          _queuedChatIds.add(null);
+        }
         _scheduleDelivery();
         return;
       case 'open_chat':

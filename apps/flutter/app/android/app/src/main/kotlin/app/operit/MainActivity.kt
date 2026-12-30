@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Display
+import androidx.core.view.WindowCompat
 import app.operit.keep_alive.OperitKeepAlivePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -62,6 +63,7 @@ class MainActivity : FlutterActivity() {
         // Flutter attaches the work notification listener during super.onCreate.
         clearRestoredActivation(intent, savedInstanceState != null)
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         activeActivity = this
         OperitHeadlessHost.attachActivity(this)
         recordLaunchActivation(intent)
