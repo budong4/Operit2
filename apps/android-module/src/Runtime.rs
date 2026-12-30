@@ -1,6 +1,6 @@
 //! Privileged Android Host lifecycle, called through JNI from the shared Android artifact.
 
-use crate::LocalRuntimeTransport::ModuleEndpoint;
+use crate::LocalRuntimeTransport::{LocalListener, ModuleEndpoint};
 use crate::PlatformRuntimeFactory::{BridgeStartup, StartupMetadata};
 use fs2::FileExt;
 use rand_core::{OsRng, RngCore};
@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    net::TcpListener,
     os::unix::fs::{chown, symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::net::UnixListener,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
@@ -118,8 +118,8 @@ extern "C" fn terminate(_: libc::c_int) {
     STOPPING.store(true, Ordering::Release);
 }
 
-/// Publishes the client credential only inside the installed package's UID-owned sandbox.
-fn publish_client(bytes: &[u8], uid: u32) -> Result<(), String> {
+/// Verifies client sandbox ownership and prepares its private host-runtime directory.
+fn ensure_client_runtime_dir(uid: u32) -> Result<(PathBuf, PathBuf), String> {
     let application = Path::new(CLIENT_DATA_DIRECTORY);
     let metadata = fs::metadata(application).map_err(|e| e.to_string())?;
     if !metadata.is_dir() || metadata.uid() != uid || !(10000..100000).contains(&uid) {
@@ -134,11 +134,39 @@ fn publish_client(bytes: &[u8], uid: u32) -> Result<(), String> {
     let directory = files.join("host-runtime");
     private_dir(&directory)?;
     chown(&directory, Some(uid), Some(uid)).map_err(|e| e.to_string())?;
+    inherit_application_label(&directory, application)?;
+    Ok((application.to_path_buf(), directory))
+}
+
+/// Binds a private Unix domain socket inside the installed client's UID-owned sandbox.
+fn bind_client_socket(uid: u32) -> Result<(UnixListener, PathBuf), String> {
+    let (application, directory) = ensure_client_runtime_dir(uid)?;
+    let socket_path = directory.join("core.sock");
+    match fs::symlink_metadata(&socket_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("Refusing symlink at module socket path".into());
+            }
+            fs::remove_file(&socket_path).map_err(|e| e.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let listener = UnixListener::bind(&socket_path).map_err(|e| e.to_string())?;
+    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
+        .map_err(|e| e.to_string())?;
+    chown(&socket_path, Some(uid), Some(uid)).map_err(|e| e.to_string())?;
+    inherit_application_label(&socket_path, &application)?;
+    Ok((listener, socket_path))
+}
+
+/// Publishes the client credential only inside the installed package's UID-owned sandbox.
+fn publish_client(bytes: &[u8], uid: u32) -> Result<(), String> {
+    let (application, directory) = ensure_client_runtime_dir(uid)?;
     let endpoint = directory.join("client.json");
     write_private(&endpoint, bytes)?;
     chown(&endpoint, Some(uid), Some(uid)).map_err(|e| e.to_string())?;
-    inherit_application_label(&directory, application)?;
-    inherit_application_label(&endpoint, application)?;
+    inherit_application_label(&endpoint, &application)?;
     Ok(())
 }
 
@@ -333,6 +361,7 @@ pub(crate) fn run(
     }
     let _ = fs::remove_file(root.join("run/client.json"));
     let _ = fs::remove_file(Path::new(CLIENT_DATA_DIRECTORY).join("files/host-runtime/client.json"));
+    let _ = fs::remove_file(Path::new(CLIENT_DATA_DIRECTORY).join("files/host-runtime/core.sock"));
     let _ = fs::remove_file(root.join("run/core.pid"));
     result
 }
@@ -396,13 +425,14 @@ fn run_core(
             applicationPackage: module.join("system/app/Operit/Operit.apk"),
         },
     })?);
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let (listener, socket_path) = bind_client_socket(client_uid)?;
     let mut random = [0; 32];
     OsRng.fill_bytes(&mut random);
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let endpoint = ModuleEndpoint {
         protocol: crate::LocalRuntimeTransport::PROTOCOL,
-        port: listener.local_addr().map_err(|e| e.to_string())?.port(),
+        port: None,
+        socketPath: Some(socket_path.to_string_lossy().into_owned()),
         token: token.clone(),
         bootstrap: bootstrap.clone(),
     };
@@ -472,10 +502,15 @@ fn run_core(
     status(
         root,
         "ready",
-        "Independent module Core is listening on loopback",
+        "Independent module Core is listening on Unix socket",
     )?;
-    let result =
-        crate::LocalRuntimeTransport::serve(listener, token, bridge.clone(), control, &STOPPING);
+    let result = crate::LocalRuntimeTransport::serve(
+        LocalListener::Unix(listener),
+        token,
+        bridge.clone(),
+        control,
+        &STOPPING,
+    );
     if let Some(application) = bridge
         .coreApplication
         .lock()

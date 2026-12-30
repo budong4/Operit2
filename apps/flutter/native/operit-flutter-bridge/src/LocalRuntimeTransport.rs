@@ -32,7 +32,10 @@ type WireFrame = (serde_bytes::ByteBuf, Vec<serde_bytes::ByteBuf>);
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModuleEndpoint {
     pub protocol: u32,
-    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socketPath: Option<String>,
     pub token: String,
     pub bootstrap: serde_json::Value,
 }
@@ -40,14 +43,117 @@ pub(crate) struct ModuleEndpoint {
 impl ModuleEndpoint {
     /// Rejects unsupported deployments before any socket or Core is opened.
     fn validate(&self) -> Result<(), String> {
+        let valid_unix = self
+            .socketPath
+            .as_deref()
+            .is_some_and(|p| !p.is_empty() && p.starts_with('/') && !p.contains('\0'));
+        let valid_tcp = self.port.is_some_and(|p| p != 0);
         if self.protocol != PROTOCOL
-            || self.port == 0
+            || (!valid_unix && !valid_tcp)
             || self.token.len() != 64
             || !self.token.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("Invalid or incompatible module endpoint".into());
         }
         Ok(())
+    }
+}
+
+/// Abstracts loopback TCP and local Unix domain listeners behind one transport surface.
+pub(crate) enum LocalListener {
+    #[allow(dead_code)]
+    Tcp(TcpListener),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixListener),
+}
+
+impl LocalListener {
+    fn set_nonblocking(&self, nonblocking: bool) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(listener) => listener.set_nonblocking(nonblocking),
+            #[cfg(unix)]
+            Self::Unix(listener) => listener.set_nonblocking(nonblocking),
+        }
+    }
+
+    fn accept(&self) -> std::io::Result<LocalStream> {
+        match self {
+            Self::Tcp(listener) => listener.accept().map(|(stream, _)| LocalStream::Tcp(stream)),
+            #[cfg(unix)]
+            Self::Unix(listener) => listener.accept().map(|(stream, _)| LocalStream::Unix(stream)),
+        }
+    }
+}
+
+/// Abstracts bidirectional local IPC streams; Unix sockets bypass IP/VPN/freezer netfilter drops.
+enum LocalStream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl LocalStream {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        match self {
+            Self::Tcp(stream) => stream.try_clone().map(Self::Tcp),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.try_clone().map(Self::Unix),
+        }
+    }
+
+    fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.shutdown(how),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(how),
+        }
+    }
+
+    fn configure(&self, timeout: Option<Duration>) -> Result<(), String> {
+        match self {
+            Self::Tcp(stream) => {
+                stream.set_nodelay(true).map_err(|e| e.to_string())?;
+                stream.set_read_timeout(timeout).map_err(|e| e.to_string())?;
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(15)))
+                    .map_err(|e| e.to_string())
+            }
+            #[cfg(unix)]
+            Self::Unix(stream) => {
+                stream.set_read_timeout(timeout).map_err(|e| e.to_string())?;
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(15)))
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+impl Read for LocalStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.read(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.read(buf),
+        }
+    }
+}
+
+impl Write for LocalStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.write(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.flush(),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.flush(),
+        }
     }
 }
 
@@ -70,20 +176,9 @@ fn verify(token: &str, role: &[u8], nonce: &[u8], received: &[u8]) -> Result<(),
         .map_err(|_| "Module authentication failed".into())
 }
 
-/// Bounds authentication independently from the lifetime of an established watch stream.
-fn configure(stream: &TcpStream, timeout: Option<Duration>) -> Result<(), String> {
-    stream.set_nodelay(true).map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(timeout)
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(15)))
-        .map_err(|e| e.to_string())
-}
-
 /// Authenticates both endpoints before accepting any Link operation.
-fn authenticate_server(stream: &mut TcpStream, token: &str) -> Result<(), String> {
-    configure(stream, Some(Duration::from_secs(5)))?;
+fn authenticate_server(stream: &mut LocalStream, token: &str) -> Result<(), String> {
+    stream.configure(Some(Duration::from_secs(5)))?;
     let mut nonce = [0; 32];
     OsRng.fill_bytes(&mut nonce);
     stream.write_all(&nonce).map_err(|e| e.to_string())?;
@@ -96,18 +191,35 @@ fn authenticate_server(stream: &mut TcpStream, token: &str) -> Result<(), String
         .map_err(|e| e.to_string())?;
     verify(token, b"client", &nonce, &received)?;
     stream.write_all(&[1]).map_err(|e| e.to_string())?;
-    configure(stream, None)
+    stream.configure(None)
 }
 
-/// Connects only to the fixed loopback carrier and checks the module's possession proof.
-fn connect(endpoint: &ModuleEndpoint) -> Result<TcpStream, String> {
+/// Connects to the local Unix domain socket or loopback carrier and checks possession proof.
+fn connect(endpoint: &ModuleEndpoint) -> Result<LocalStream, String> {
     endpoint.validate()?;
-    let mut stream = TcpStream::connect_timeout(
-        &([127, 0, 0, 1], endpoint.port).into(),
-        Duration::from_secs(5),
-    )
-    .map_err(|e| e.to_string())?;
-    configure(&stream, Some(Duration::from_secs(5)))?;
+    #[cfg(unix)]
+    let mut stream = if let Some(ref path) = endpoint.socketPath {
+        LocalStream::Unix(
+            std::os::unix::net::UnixStream::connect(path).map_err(|e| e.to_string())?,
+        )
+    } else if let Some(port) = endpoint.port {
+        LocalStream::Tcp(
+            TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(5))
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        return Err("Invalid or incompatible module endpoint".into());
+    };
+    #[cfg(not(unix))]
+    let mut stream = if let Some(port) = endpoint.port {
+        LocalStream::Tcp(
+            TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(5))
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        return Err("Unix domain socket transport is unsupported on this platform".into());
+    };
+    stream.configure(Some(Duration::from_secs(5)))?;
     let mut nonce = [0; 32];
     let mut received = [0; 32];
     stream.read_exact(&mut nonce).map_err(|e| e.to_string())?;
@@ -125,12 +237,12 @@ fn connect(endpoint: &ModuleEndpoint) -> Result<TcpStream, String> {
     if accepted != [1] {
         return Err("Module rejected the connection".into());
     }
-    configure(&stream, None)?;
+    stream.configure(None)?;
     Ok(stream)
 }
 
 /// Writes a bounded length-prefixed transport envelope, never a pointer or native handle.
-fn write_packet<T: Serialize>(stream: &mut TcpStream, packet: &T) -> Result<(), String> {
+fn write_packet<T: Serialize>(stream: &mut LocalStream, packet: &T) -> Result<(), String> {
     let bytes = operit_link::encodeLink(packet).map_err(|e| e.to_string())?;
     if bytes.is_empty() || bytes.len() > MAX_FRAME {
         return Err("Module frame exceeds 64 MiB".into());
@@ -142,7 +254,7 @@ fn write_packet<T: Serialize>(stream: &mut TcpStream, packet: &T) -> Result<(), 
 }
 
 /// Checks the advertised size before allocating storage for an incoming packet.
-fn read_packet<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<T, String> {
+fn read_packet<T: serde::de::DeserializeOwned>(stream: &mut LocalStream) -> Result<T, String> {
     let mut prefix = [0; 4];
     stream.read_exact(&mut prefix).map_err(|e| e.to_string())?;
     let length = u32::from_be_bytes(prefix) as usize;
@@ -168,7 +280,7 @@ fn wire_frame(frame: NativeFrame) -> WireFrame {
 
 /// Starts bounded independent sessions around one already-running module Core.
 pub(crate) fn serve(
-    listener: TcpListener,
+    listener: LocalListener,
     token: String,
     bridge: Arc<OperitFlutterBridge>,
     control: Control,
@@ -178,7 +290,7 @@ pub(crate) fn serve(
     let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     while !stopping.load(Ordering::Acquire) {
         let socket = match listener.accept() {
-            Ok((socket, _)) => socket,
+            Ok(socket) => socket,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::park_timeout(Duration::from_millis(100));
                 continue;
@@ -209,7 +321,7 @@ pub(crate) fn serve(
 
 /// Shares the existing connection executor while owning socket I/O on bounded queues.
 fn serve_connection(
-    mut socket: TcpStream,
+    mut socket: LocalStream,
     token: &str,
     bridge: Arc<OperitFlutterBridge>,
     control: Control,
@@ -285,7 +397,7 @@ fn serve_connection(
 
 /// Owns only the local client connection; it has no runtime, storage lease or Core tree.
 struct RemoteSession {
-    socket: TcpStream,
+    socket: LocalStream,
     sender: mpsc::SyncSender<WireRequest>,
     receiver: Mutex<Option<mpsc::Receiver<WireRequest>>>,
     port: OnceLock<DartPort>,
@@ -443,7 +555,7 @@ unsafe extern "C" fn remote_release(pointer: *mut c_void) {
 pub(crate) fn write_bootstrap(endpoint: &str, content: &str) -> Result<(), String> {
     let endpoint = serde_json::from_str(endpoint).map_err(|e| e.to_string())?;
     let mut socket = connect(&endpoint)?;
-    configure(&socket, Some(Duration::from_secs(15)))?;
+    socket.configure(Some(Duration::from_secs(15)))?;
     write_packet(
         &mut socket,
         &(
@@ -482,13 +594,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = ModuleEndpoint {
             protocol: PROTOCOL,
-            port: listener.local_addr().unwrap().port(),
+            port: Some(listener.local_addr().unwrap().port()),
+            socketPath: None,
             token: "a".repeat(64),
             bootstrap: serde_json::Value::Null,
         };
         let token = endpoint.token.clone();
         let worker = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            let mut socket = LocalStream::Tcp(socket);
             authenticate_server(&mut socket, &token).unwrap();
             let packet: WireRequest = read_packet(&mut socket).unwrap();
             assert_eq!(packet.2.as_slice(), &[0, 255, 2]);
@@ -523,6 +637,46 @@ mod tests {
         .is_err());
     }
 
+    /// Proves Unix domain socket carrier preserves mutual authentication and binary framing.
+    #[cfg(unix)]
+    #[test]
+    fn unix_domain_socket_authentication_and_binary_frames() {
+        let path = std::env::temp_dir().join(format!(
+            "operit-module-test-{}.sock",
+            uuid::Uuid::new_v4()
+        ));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let endpoint = ModuleEndpoint {
+            protocol: PROTOCOL,
+            port: None,
+            socketPath: Some(path.to_string_lossy().into_owned()),
+            token: "c".repeat(64),
+            bootstrap: serde_json::Value::Null,
+        };
+        let token = endpoint.token.clone();
+        let worker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut socket = LocalStream::Unix(socket);
+            authenticate_server(&mut socket, &token).unwrap();
+            let packet: WireRequest = read_packet(&mut socket).unwrap();
+            assert_eq!(packet.2.as_slice(), &[1, 2, 3]);
+            assert_eq!(packet.3[0].as_slice(), &[9, 8]);
+        });
+        let mut socket = connect(&endpoint).unwrap();
+        write_packet(
+            &mut socket,
+            &(
+                0u32,
+                7i64,
+                serde_bytes::ByteBuf::from(vec![1, 2, 3]),
+                vec![serde_bytes::ByteBuf::from(vec![9, 8])],
+            ),
+        )
+        .unwrap();
+        worker.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Rejects oversized packets before attempting to read or allocate their payload.
     #[test]
     fn oversized_frames_are_rejected() {
@@ -534,7 +688,7 @@ mod tests {
                 .write_all(&((MAX_FRAME + 1) as u32).to_be_bytes())
                 .unwrap();
         });
-        let mut socket = TcpStream::connect(address).unwrap();
+        let mut socket = LocalStream::Tcp(TcpStream::connect(address).unwrap());
         assert!(read_packet::<WireRequest>(&mut socket)
             .unwrap_err()
             .contains("size"));

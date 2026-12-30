@@ -1,0 +1,1 @@
+allow untrusted_app_all ksu unix_stream_socket connectto

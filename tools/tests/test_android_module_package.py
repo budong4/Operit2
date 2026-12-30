@@ -207,6 +207,7 @@ class ModuleReleaseTests(ModuleFixture, unittest.TestCase):
         apk.parent.mkdir(parents=True)
         apk.write_bytes(b"built apk")
         with (patch.object(builder, "FLUTTER_APP_DIR", app),
+              patch.object(builder, "prepare_plugin_assets") as plugins,
               patch.object(builder, "ensure_android_signing"),
               patch.object(builder, "flutter_command", return_value="flutter-test"),
               patch.object(builder, "configure_android_flutter_sdk"),
@@ -215,6 +216,7 @@ class ModuleReleaseTests(ModuleFixture, unittest.TestCase):
               patch.object(builder, "flutter_pub_get") as dependencies,
               patch.object(builder, "run") as run):
             self.assertEqual(builder.build_apk("2.0.0", "2042", True), apk)
+        plugins.assert_called_once_with(flutter_assets=True)
         dependencies.assert_called_once_with(enforce_lockfile=True)
         command = run.call_args.args[0]
         self.assertIn("--android-project-arg=operitRuntime=module", command)
