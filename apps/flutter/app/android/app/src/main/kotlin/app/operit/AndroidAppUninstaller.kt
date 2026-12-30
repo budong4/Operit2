@@ -11,7 +11,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Owns system uninstall confirmation and verifies removal before completing the host request. */
-internal class AndroidAppUninstaller(private val activity: Activity) {
+internal class AndroidAppUninstaller(private val hostContext: OperitHostContext) {
     private companion object {
         // Keep request codes distinct from permissions and document pickers, including late results.
         private val nextRequestCode = AtomicInteger(49000)
@@ -27,7 +27,8 @@ internal class AndroidAppUninstaller(private val activity: Activity) {
     /** Waits on the owner worker while Android presents confirmation on the main thread. */
     @Suppress("DEPRECATION")
     fun uninstall(packageName: String) {
-        activity.packageManager.getPackageInfo(packageName, 0)
+        hostContext.appContext.packageManager.getPackageInfo(packageName, 0)
+        val active = hostContext.requireActivity("Open Operit to confirm uninstalling $packageName")
         val request = synchronized(lock) {
             check(!released) { "The Android uninstall owner has been released" }
             check(pending == null) { "An application uninstall request is already active" }
@@ -36,13 +37,13 @@ internal class AndroidAppUninstaller(private val activity: Activity) {
             Request(code).also { pending = it }
         }
         try {
-            activity.runOnUiThread {
+            hostContext.runOnUiThread {
                 synchronized(lock) {
                     if (pending !== request || request.result.isDone) return@runOnUiThread
                     try {
                         val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
                             .putExtra(Intent.EXTRA_RETURN_RESULT, true)
-                        activity.startActivityForResult(intent, request.code)
+                        active.startActivityForResult(intent, request.code)
                     } catch (error: Exception) {
                         request.result.completeExceptionally(error)
                     }
@@ -53,7 +54,7 @@ internal class AndroidAppUninstaller(private val activity: Activity) {
                 "Application uninstallation canceled or rejected by Android (resultCode=$resultCode)"
             }
             val installed = try {
-                activity.packageManager.getPackageInfo(packageName, 0)
+                hostContext.appContext.packageManager.getPackageInfo(packageName, 0)
                 true
             } catch (_: PackageManager.NameNotFoundException) {
                 false

@@ -1,10 +1,11 @@
 package app.operit
 
+import android.content.Context
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
 /** Connects Flutter fatal reports to the Android-owned crash Activity. */
-class NativeCrashChannel(private val activity: MainActivity) {
+class NativeCrashChannel(private val appContext: Context) {
     /** Registers the native crash presentation method channel. */
     fun configure(messenger: BinaryMessenger) {
         MethodChannel(messenger, "operit/crash").setMethodCallHandler { call, result ->
@@ -17,7 +18,7 @@ class NativeCrashChannel(private val activity: MainActivity) {
                 result.error("INVALID_ARGS", "present requires crash details", null)
                 return@setMethodCallHandler
             }
-            NativeCrashActivity.start(activity.applicationContext, details)
+            NativeCrashActivity.start(appContext.applicationContext, details)
             result.success(null)
         }
     }

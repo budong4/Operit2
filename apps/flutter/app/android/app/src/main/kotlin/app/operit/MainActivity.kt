@@ -1,5 +1,6 @@
 package app.operit
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -8,11 +9,11 @@ import android.view.Display
 import app.operit.keep_alive.OperitKeepAlivePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import dev.floating_windows.FloatingWindowsPlugin
 
 class MainActivity : FlutterActivity() {
     /** Selects the runtime fixed by this APK's build configuration. */
     val isExternalRuntime: Boolean get() = BuildConfig.OPERIT_EXTERNAL_RUNTIME
+
     companion object {
         private const val TAG = "OperitMainActivity"
         const val NOTIFICATION_ACTIVATION_EXTRA = "app.operit.notificationActivation"
@@ -22,16 +23,17 @@ class MainActivity : FlutterActivity() {
         fun currentActivity(): MainActivity? = activeActivity
     }
 
-    private lateinit var runtimeHost: AndroidRuntimeHost
-    private lateinit var ownerSystem: OwnerSystemCapabilityChannel
-    private lateinit var runtimeRouter: RuntimeMethodChannelRouter
-    private lateinit var nativeCrashChannel: NativeCrashChannel
-    private lateinit var incomingFileChannel: IncomingFileChannel
     internal val documentPickerRequest = DocumentPickerRequest()
-    private var pendingNotificationActivation: Map<String, String>? = null
-    private var notificationActivationReceiverReady = false
     private var visibleBeforeLaunch = false
     private var returnAfterAssist = false
+
+    /** Reuses the process-wide headless FlutterEngine so voice wake and app UI share one warm instance. */
+    override fun provideFlutterEngine(context: Context): FlutterEngine {
+        return OperitHeadlessHost.ensureEngine(context.applicationContext)
+    }
+
+    /** Keeps the shared FlutterEngine alive in memory when MainActivity closes so voice wake stays instant. */
+    override fun shouldDestroyEngineWithHost(): Boolean = false
 
     /** Restores the other task only after the requested system overlay has opened. */
     fun assistantOverlayShown() {
@@ -44,7 +46,7 @@ class MainActivity : FlutterActivity() {
     fun triggerSilentSystemAssistant() {
         runOnUiThread {
             returnAfterAssist = false
-            deliverLaunchActivation(mapOf("type" to "system_assistant"))
+            OperitHeadlessHost.triggerSilentSystemAssistant(applicationContext)
         }
     }
 
@@ -61,8 +63,9 @@ class MainActivity : FlutterActivity() {
         clearRestoredActivation(intent, savedInstanceState != null)
         super.onCreate(savedInstanceState)
         activeActivity = this
+        OperitHeadlessHost.attachActivity(this)
         recordLaunchActivation(intent)
-        incomingFileChannel.receive(intent)
+        OperitHeadlessHost.incomingFileChannel(applicationContext).receive(intent)
         requestHighestRefreshRate()
     }
 
@@ -71,49 +74,26 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         visibleBeforeLaunch = true
         activeActivity = this
+        OperitHeadlessHost.attachActivity(this)
         requestHighestRefreshRate()
     }
 
     override fun onDestroy() {
         if (activeActivity === this) {
-            OverlayMicrophoneService.end(this)
             activeActivity = null
         }
+        OperitHeadlessHost.detachActivity(this)
         super.onDestroy()
     }
 
+    /** Attaches MainActivity channels without re-running GeneratedPluginRegistrant on the shared engine. */
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        val runtimeHost = ensureRuntimeHost()
-        val ownerSystem = ensureOwnerSystem(runtimeHost)
-        FloatingWindowsPlugin.setEngineConfigurer { childEngine ->
-            val childRouter = RuntimeMethodChannelRouter(this, runtimeHost, ownerSystem)
-            childRouter.configure(childEngine.dartExecutor.binaryMessenger)
-            childEngine.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
-                override fun onPreEngineRestart() {}
-                override fun onEngineWillDestroy() { childRouter.clear() }
-            })
-        }
-
-        runtimeRouter = RuntimeMethodChannelRouter(this, runtimeHost, ownerSystem)
-        runtimeRouter.configure(flutterEngine.dartExecutor.binaryMessenger)
-        nativeCrashChannel = NativeCrashChannel(this)
-        nativeCrashChannel.configure(flutterEngine.dartExecutor.binaryMessenger)
-        incomingFileChannel = IncomingFileChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        OperitHeadlessHost.attachActivity(this)
     }
 
+    /** Detaches Activity-only channels while preserving the shared headless engine and active overlays. */
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        if (::incomingFileChannel.isInitialized) incomingFileChannel.clear()
-        try {
-            if (::ownerSystem.isInitialized) {
-                ownerSystem.release()
-            }
-            if (::runtimeRouter.isInitialized) {
-                runtimeRouter.clear()
-            }
-        } catch (_: Exception) {
-        }
-        super.cleanUpFlutterEngine(flutterEngine)
+        OperitHeadlessHost.detachActivity(this)
     }
 
     override fun onRequestPermissionsResult(
@@ -121,9 +101,7 @@ class MainActivity : FlutterActivity() {
         permissions: Array<out String>,
         grantResults: IntArray,
     ) {
-        if (::runtimeRouter.isInitialized &&
-            runtimeRouter.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        ) {
+        if (OperitHeadlessHost.router()?.onRequestPermissionsResult(requestCode, permissions, grantResults) == true) {
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -133,7 +111,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Android API 35")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (documentPickerRequest.onActivityResult(requestCode, resultCode, data)) return
-        if (::runtimeRouter.isInitialized && runtimeRouter.onActivityResult(requestCode, resultCode)) {
+        if (OperitHeadlessHost.router()?.onActivityResult(requestCode, resultCode) == true) {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -144,46 +122,17 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         recordLaunchActivation(intent)
-        incomingFileChannel.receive(intent)
+        OperitHeadlessHost.incomingFileChannel(applicationContext).receive(intent)
     }
 
     /** Rejects accidental local runtime creation from a module client process. */
     fun ensureHostEventRuntimeHandle(): Long {
         check(!isExternalRuntime) { "The module client does not own a local Core" }
-        return ensureRuntimeHost().ensureRuntimeHandle()
+        return OperitHeadlessHost.ensureRuntimeHost(applicationContext).ensureRuntimeHandle()
     }
 
     fun handleRuntimeHostRequest(methodName: String, payloadJson: String): String {
-        return ensureOwnerSystem(ensureRuntimeHost()).handleRuntimeHostRequest(methodName, payloadJson)
-    }
-
-    /** Returns and clears the notification activation recorded during application startup. */
-    fun takeNotificationActivation(): Map<String, String>? {
-        val activation = pendingNotificationActivation
-        pendingNotificationActivation = null
-        return activation
-    }
-
-    /** Marks the Dart notification receiver ready and dispatches the queued activation. */
-    fun markNotificationActivationReceiverReady() {
-        notificationActivationReceiverReady = true
-        val activation = takeNotificationActivation() ?: return
-        runtimeRouter.emitNotificationActivation(activation)
-    }
-
-    /** Returns the process-level Runtime host shared with the Core service. */
-    private fun ensureRuntimeHost(): AndroidRuntimeHost {
-        if (!::runtimeHost.isInitialized) {
-            runtimeHost = AndroidCoreRuntime.get(applicationContext)
-        }
-        return runtimeHost
-    }
-
-    private fun ensureOwnerSystem(runtimeHost: AndroidRuntimeHost): OwnerSystemCapabilityChannel {
-        if (!::ownerSystem.isInitialized) {
-            ownerSystem = OwnerSystemCapabilityChannel(this, runtimeHost)
-        }
-        return ownerSystem
+        return OperitHeadlessHost.handleRuntimeHostRequest(applicationContext, methodName, payloadJson)
     }
 
     private fun isAssistAction(action: String?): Boolean =
@@ -203,7 +152,7 @@ class MainActivity : FlutterActivity() {
         returnAfterAssist = isAssistAction(intent.action) && !visibleBeforeLaunch
         if (isAssistAction(intent.action)) {
             intent.action = null
-            deliverLaunchActivation(mapOf("type" to "system_assistant"))
+            OperitHeadlessHost.context(applicationContext).deliverLaunchActivation(mapOf("type" to "system_assistant"))
             return
         }
         val encodedActivation = intent.getStringExtra(NOTIFICATION_ACTIVATION_EXTRA) ?: return
@@ -212,16 +161,7 @@ class MainActivity : FlutterActivity() {
             Log.w(TAG, message, error)
         }
         if (decoded is NotificationActivationDecode.Accepted) {
-            deliverLaunchActivation(decoded.activation)
-        }
-    }
-
-    /** Reuses the main engine's activation queue until Flutter has installed its receiver. */
-    private fun deliverLaunchActivation(activation: Map<String, String>) {
-        if (notificationActivationReceiverReady && ::runtimeRouter.isInitialized) {
-            runtimeRouter.emitNotificationActivation(activation)
-        } else {
-            pendingNotificationActivation = activation
+            OperitHeadlessHost.context(applicationContext).deliverLaunchActivation(decoded.activation)
         }
     }
 
@@ -264,5 +204,4 @@ class MainActivity : FlutterActivity() {
             windowManager.defaultDisplay
         }
     }
-
 }

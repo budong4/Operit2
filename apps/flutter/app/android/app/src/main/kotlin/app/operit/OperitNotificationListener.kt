@@ -3,6 +3,8 @@ package app.operit
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import androidx.core.app.NotificationManagerCompat
@@ -21,23 +23,27 @@ class OperitNotificationListener : NotificationListenerService() {
             NotificationManagerCompat.getEnabledListenerPackages(context).any { it == context.packageName }
 
         /** Reads active system notifications from the authorized listener connection. */
-        fun read(activity: MainActivity, limit: Int, includeOngoing: Boolean): Map<String, Any> {
+        fun read(context: Context, limit: Int, includeOngoing: Boolean): Map<String, Any> {
             require(limit > 0) { "Notification limit must be positive" }
+            val appContext = context.applicationContext
             val ready = CountDownLatch(1)
             synchronized(connectionLock) {
                 connectionWaiters.add(ready)
                 if (listener != null) ready.countDown()
             }
             try {
-                if (!isAuthorized(activity)) {
-                    activity.runOnUiThread {
-                        activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                if (!isAuthorized(appContext)) {
+                    Handler(Looper.getMainLooper()).post {
+                        appContext.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
                     }
                 }
                 check(ready.await(60, TimeUnit.SECONDS)) {
                     "Notification access was not granted or its listener did not connect"
                 }
-                check(isAuthorized(activity)) { "Notification listener access is not authorized" }
+                check(isAuthorized(appContext)) { "Notification listener access is not authorized" }
                 val connected = synchronized(connectionLock) { listener }
                     ?: error("The notification listener disconnected")
                 val notifications = connected.activeNotifications

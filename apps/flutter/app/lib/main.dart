@@ -14,6 +14,8 @@ import 'core/application/CoreApplicationService.dart';
 import 'core/application/WorkActivityPresentationService.dart';
 import 'core/application/OperitBuildIdentity.dart';
 import 'core/bridge/PlatformCoreProxy.dart';
+import 'core/bridge/ProxyCoreRuntimeBridge.dart';
+import 'core/proxy/generated/CoreProxyClients.g.dart';
 import 'ui/rescue/DataRescueApp.dart';
 import 'core/errors/UnhandledErrorReporter.dart';
 import 'core/logging/ClientLogger.dart';
@@ -121,6 +123,9 @@ void main(List<String> arguments) async {
         IncomingAttachmentService.instance.initialize();
         final runtimeStopwatch = Stopwatch()..start();
         await RuntimeBootstrapManager.instance.initialize();
+        NotificationActivationService.instance.installHeadlessAssistantHandler(
+          _triggerHeadlessSystemAssistant,
+        );
         ClientLogger.v(
           'runtime bootstrap initialized elapsedMs=${runtimeStopwatch.elapsedMilliseconds}',
           tag: _appStartupLogTag,
@@ -305,4 +310,44 @@ void _installClientLogHooks() {
     );
     return true;
   };
+}
+
+/// Invokes the registered system_assistant ToolPkg action directly without waiting for MainActivity UI.
+Future<void> _triggerHeadlessSystemAssistant() async {
+  const clients = GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
+  final packageManager = clients.application.packageManager();
+  final useEnglish =
+      PlatformDispatcher.instance.locale.languageCode.toLowerCase() != 'zh';
+  final entries = await packageManager.getToolPkgNavigationEntries(
+    useEnglish: useEnglish,
+  );
+  final assistant = entries
+      .where(
+        (entry) =>
+            entry.surface.trim().toLowerCase() == 'system_assistant' &&
+            entry.action != null,
+      )
+      .firstOrNull;
+  if (assistant == null) {
+    ClientLogger.w(
+      'No enabled system_assistant navigation entry found for headless wake',
+      tag: _appStartupLogTag,
+    );
+    return;
+  }
+  final entryId =
+      'toolpkg:${assistant.containerPackageName}:${assistant.entryId}';
+  await packageManager.runToolPkgNavigationEntryAction(
+    containerPackageName: assistant.containerPackageName,
+    entryId: entryId,
+    functionName: assistant.action!.functionName,
+    inlineFunctionSource: assistant.action!.functionSource,
+    eventPayload: <String, Object?>{
+      'entryId': entryId,
+      'routeId': assistant.routeId,
+      'surface': 'system_assistant',
+      'title': assistant.title,
+      'description': assistant.description,
+    },
+  );
 }

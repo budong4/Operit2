@@ -23,11 +23,7 @@ private class OperitVoiceInteractionSession(context: Context) : VoiceInteraction
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         try {
-            val launchIntent = Intent(MainActivity.ACTION_VOICE_ASSIST).apply {
-                component = ComponentName(context.packageName, VoiceAssistTrampolineActivity::class.java.name)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            }
-            context.startActivity(launchIntent)
+            VoiceAssistService.start(context, "voice_interaction_session")
         } catch (error: Exception) {
             Log.w(TAG, "Failed to launch Operit2 voice assistant from VoiceInteractionSession", error)
         } finally {

@@ -178,6 +178,17 @@
             android:name=".OverlayMicrophoneService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".VoiceAssistService"
+            android:exported="true"
+            android:foregroundServiceType="microphone|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Headless voice assistant overlay wake without launching MainActivity" />
+            <intent-filter>
+                <action android:name="app.operit.action.VOICE_ASSIST_SERVICE" />
+            </intent-filter>
+        </service>
         <activity
             android:name=".core.tools.system.ScreenCaptureActivity"
             android:taskAffinity="${applicationId}.screenCapture"

@@ -60,9 +60,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class OwnerSystemCapabilityChannel(
-    private val activity: MainActivity,
+    private val hostContext: OperitHostContext,
     private val runtimeHost: AndroidRuntimeHost,
 ) {
+    private val activity: Context get() = hostContext.appContext
     private companion object {
         private const val TAG = "OwnerSystemCapabilityChannel"
         private const val DEFAULT_CLASSIC_UUID = "00001101-0000-1000-8000-00805f9b34fb"
@@ -173,9 +174,9 @@ class OwnerSystemCapabilityChannel(
                 syncMusicMediaSessionLocked()
             }
         }
-    private val locationReader = AndroidLocationReader(activity)
-    private val packageOperations = AndroidPackageOperations(activity, uiServer, uiAutomation)
-    private val directActions = AndroidDirectActions(activity, uiServer)
+    private val locationReader = AndroidLocationReader(hostContext)
+    private val packageOperations = AndroidPackageOperations(hostContext, uiServer, uiAutomation)
+    private val directActions = AndroidDirectActions(hostContext.appContext, uiServer)
     private val bluetoothClassicSockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val bluetoothClassicServers = ConcurrentHashMap<String, BluetoothServerSocket>()
     private val bluetoothBleSessions = ConcurrentHashMap<String, BluetoothBleSession>()
@@ -235,9 +236,9 @@ class OwnerSystemCapabilityChannel(
                     "synthesizeLocalSpeech" -> runtimeHost.synthesizeLocalSpeech(request)
                     else -> throw IllegalArgumentException("unsupported local inference method: $method")
                 }
-                activity.runOnUiThread { result.success(mapOf("resultJson" to response)) }
+                hostContext.runOnUiThread { result.success(mapOf("resultJson" to response)) }
             } catch (error: Throwable) {
-                activity.runOnUiThread { result.error("OWNER_LOCAL_INFERENCE_ERROR", error.message, null) }
+                hostContext.runOnUiThread { result.error("OWNER_LOCAL_INFERENCE_ERROR", error.message, null) }
             }
         }
     }
@@ -302,9 +303,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = systemCaptureScreenshotResult()
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_SYSTEM_CAPTURE_SCREENSHOT_ERROR", error.message, null)
                 }
             }
@@ -328,9 +329,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = systemRecognizeTextResult(payload)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_SYSTEM_RECOGNIZE_TEXT_ERROR", error.message, null)
                 }
             }
@@ -361,7 +362,7 @@ class OwnerSystemCapabilityChannel(
             } catch (error: Exception) {
                 mapOf("success" to false, "error" to AndroidFileOpener.safeFailureMessage(error))
             }
-            activity.runOnUiThread { result.success(response) }
+            hostContext.runOnUiThread { result.success(response) }
         }
     }
 
@@ -376,10 +377,10 @@ class OwnerSystemCapabilityChannel(
             HostTaskScheduler.executeServices(arrayOf(Runnable {
                 try {
                     val bytes = uiAutomation.nextVideo(sessionId)
-                    activity.runOnUiThread { result.success(bytes) }
+                    hostContext.runOnUiThread { result.success(bytes) }
                 } catch (error: Throwable) {
                     Log.e(TAG, "Android binary video read failed", error)
-                    activity.runOnUiThread { result.error("OWNER_VIDEO_READ_ERROR", error.toString(), null) }
+                    hostContext.runOnUiThread { result.error("OWNER_VIDEO_READ_ERROR", error.toString(), null) }
                 }
             }))
         } catch (error: Throwable) {
@@ -435,13 +436,13 @@ class OwnerSystemCapabilityChannel(
                         "execute_privileged_command" -> systemExecutePrivilegedCommand(JSONObject(paramsJson))
                         else -> throw IllegalArgumentException("unsupported system operation: $operation")
                     }
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
                 val operation = payload["operation"]
                 Log.e(TAG, "Android system operation failed: $operation", error)
                 val causes = generateSequence(error) { it.cause }
                     .joinToString("\nCaused by: ") { it.toString() }
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_SYSTEM_OPERATION_ERROR", "$operation failed: $causes", null)
                 }
             }
@@ -607,9 +608,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = audioPlayResult(payload)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_AUDIO_PLAY_ERROR", error.message, null)
                 }
             }
@@ -625,9 +626,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = musicPlaybackResult(payload)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_MUSIC_PLAYBACK_ERROR", error.message, null)
                 }
             }
@@ -643,9 +644,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = bluetoothResult(payload)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_BLUETOOTH_ERROR", error.message, null)
                 }
             }
@@ -661,9 +662,9 @@ class OwnerSystemCapabilityChannel(
         runtimeHost.runBackground {
             try {
                 val response = ttsSynthesizeResult(payload)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_TTS_SYNTHESIZE_ERROR", error.message, null)
                 }
             }
@@ -683,9 +684,9 @@ class OwnerSystemCapabilityChannel(
                     (payload["ownerSequence"] as? Number)?.toLong()
                         ?: throw IllegalArgumentException("ownerSequence is required")
                 val response = ttsPlaybackResult(payload, ownerSequence)
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread {
+                hostContext.runOnUiThread {
                     result.error("OWNER_TTS_PLAYBACK_ERROR", error.message, null)
                 }
             }
@@ -1287,8 +1288,10 @@ class OwnerSystemCapabilityChannel(
         if (adapter.isEnabled) {
             return "android_bluetooth_enabled"
         }
-        activity.runOnUiThread {
-            activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        hostContext.runOnUiThread {
+            activity.startActivity(
+                Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
         }
         return "android_bluetooth_enable_requested"
     }
@@ -2569,7 +2572,7 @@ class OwnerSystemCapabilityChannel(
         if (MediaProjectionHolder.mediaProjection == null) {
             Log.d(TAG, "captureScreenshot: Requesting MediaProjection permission...")
             val launchLatch = CountDownLatch(1)
-            activity.runOnUiThread {
+            hostContext.runOnUiThread {
                 try {
                     ScreenCaptureActivity.cleanStart(activity)
                 } finally {

@@ -15,21 +15,8 @@ class VoiceAssistTrampolineActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            val existing = MainActivity.currentActivity()
-            if (existing != null && !existing.isFinishing && !existing.isDestroyed) {
-                existing.triggerSilentSystemAssistant()
-            } else {
-                startActivity(
-                    Intent(this, MainActivity::class.java).apply {
-                        action = MainActivity.ACTION_VOICE_ASSIST
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK
-                                or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                or Intent.FLAG_ACTIVITY_NO_ANIMATION,
-                        )
-                    },
-                )
-            }
+            val source = intent?.getStringExtra(VoiceAssistService.EXTRA_WAKE_SOURCE) ?: "trampoline"
+            VoiceAssistService.start(applicationContext, source)
         } finally {
             finish()
             @Suppress("DEPRECATION")

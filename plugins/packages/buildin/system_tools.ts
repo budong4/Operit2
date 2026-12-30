@@ -5,8 +5,8 @@
     "name": "system_tools",
     "display_name": { "zh": "系统工具", "en": "System Tools" },
     "description": {
-        "zh": "提供系统设置、应用管理、通知、位置、设备信息和蓝牙操作。",
-        "en": "System settings, app management, notifications, location, device information, and Bluetooth operations."
+        "zh": "提供 Android 后台直达播放音乐（自动识别 Spotify / YouTube Music 等）、媒体播控与音量、深度链接/设置直达、闹钟与倒计时，以及系统设置、应用管理（含真实应用名）、通知、位置、设备信息和蓝牙操作。",
+        "en": "Android native background music playback (auto-detecting Spotify / YouTube Music), media/volume control, deep links, alarms/timers, plus system settings, app management (with real app names), notifications, location, device info, and Bluetooth."
     },
     "enabledByDefault": true,
     "category": "System",

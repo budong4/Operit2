@@ -23,16 +23,36 @@ class OverlayMicrophoneService : Service() {
         private var sequence = 0L
         private var pending: MethodChannel.Result? = null
 
-        /** Opens the permission activity in its own task without foregrounding the chat. */
+        /** Starts microphone capture directly via foreground service without flashing any Activity when permitted. */
         fun begin(context: Context, result: MethodChannel.Result) {
             if (pending != null) {
                 result.error("MICROPHONE_BUSY", "A microphone request is pending", null)
                 return
             }
+            val appContext = context.applicationContext
+            val hasMicPermission =
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+            if (hasMicPermission && VoiceAssistService.isMicrophoneForegroundActive()) {
+                result.success(null)
+                return
+            }
             pending = result
             val id = ++sequence
+            if (hasMicPermission) {
+                try {
+                    ContextCompat.startForegroundService(
+                        appContext,
+                        Intent(appContext, OverlayMicrophoneService::class.java).putExtra("request", id),
+                    )
+                    return
+                } catch (_: Throwable) {
+                    // Android 14+ may reject background microphone FGS start when not woken by VoiceAssistService;
+                    // fall back cleanly to the translucent permission/promoter Activity.
+                }
+            }
             try {
-                context.startActivity(Intent(context, OverlayMicrophoneActivity::class.java)
+                appContext.startActivity(Intent(appContext, OverlayMicrophoneActivity::class.java)
                     .putExtra("request", id)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
             } catch (error: Exception) {
@@ -54,7 +74,9 @@ class OverlayMicrophoneService : Service() {
         /** Invalidates pending permission results and removes the recording notification. */
         fun end(context: Context) {
             fail(sequence, "Recording cancelled")
-            context.stopService(Intent(context, OverlayMicrophoneService::class.java))
+            val appContext = context.applicationContext
+            appContext.stopService(Intent(appContext, OverlayMicrophoneService::class.java))
+            VoiceAssistService.releaseMicrophoneForeground(appContext)
         }
     }
 

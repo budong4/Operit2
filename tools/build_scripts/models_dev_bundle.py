@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 from pathlib import Path
 import tempfile
 import urllib.request
@@ -56,7 +57,12 @@ def prepare_build_catalog(command: list[str | Path]) -> None:
     args = [str(part) for part in command]
     compiling = any(arg in ("build", "rustc", "check", "test") for arg in args)
     release = "--release" in args and any(arg in ("build", "rustc") for arg in args)
-    if not _prepared and compiling and (release or not BUNDLE_PATH.is_file()):
+    skip_refresh = os.environ.get("OPERIT_SKIP_MODELS_DEV_REFRESH", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if not _prepared and compiling and (not BUNDLE_PATH.is_file() or (release and not skip_refresh)):
         refresh_bundle()
         _prepared = True
 

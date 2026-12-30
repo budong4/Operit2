@@ -158,10 +158,14 @@ impl SystemToolPrompts {
         saf_bookmark_names: &[String],
         host_environment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> {
+        let mut basic = basic_tools_en();
+        if host_environment.platform != operit_host_api::HostPlatform::Android {
+            basic.tools.retain(|tool| tool.name != "direct_action");
+        }
         let mut file_system = file_system_tools_en();
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, true);
         vec![
-            basic_tools_en(),
+            basic,
             file_system,
             http_tools_en(),
         ]
@@ -249,10 +253,14 @@ impl SystemToolPrompts {
         saf_bookmark_names: &[String],
         host_environment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> {
+        let mut basic = basic_tools_cn();
+        if host_environment.platform != operit_host_api::HostPlatform::Android {
+            basic.tools.retain(|tool| tool.name != "direct_action");
+        }
         let mut file_system = file_system_tools_cn();
         file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, false);
         vec![
-            basic_tools_cn(),
+            basic,
             file_system,
             http_tools_cn(),
         ]
@@ -828,6 +836,14 @@ fn basic_tools_en() -> SystemToolPromptCategory {
                     None,
                 )],
             ),
+            tool(
+                "direct_action",
+                "Android native direct action tool (HIGHEST PRIORITY; runs silently in background without opening apps or clicking UI). ALWAYS call this directly instead of UI automation / Bilibili for music playback, media/volume control, deep links/settings, alarms, and timers. Supported actions: play_media (params: {\"query\":\"song or artist\", optional \"package_name\":\"com.spotify.music\", \"background\":true} — auto-detects installed Spotify / YouTube Music / music players in milliseconds and plays directly in background), list_media_apps ({}), media_control ({\"command\":\"play|pause|play_pause|next|previous|stop|volume_up|volume_down|mute|unmute|set_volume\", optional \"volume_percent\":50}), open_uri ({\"uri\":\"...\", optional \"action\", \"package_name\", \"background\":false}), set_alarm ({\"hour\":7,\"minutes\":30, optional \"message\",\"days\",\"skip_ui\":true}), set_timer ({\"seconds\":300, optional \"message\",\"skip_ui\":true}).",
+                vec![
+                    param("action", "string", "Direct action name: play_media, list_media_apps, media_control, open_uri, set_alarm, or set_timer", true, None),
+                    param("params_json", "string", "JSON object string of action parameters, e.g. {\"query\":\"晴天\"}", false, Some("{}")),
+                ],
+            ),
         ],
     )
 }
@@ -859,6 +875,14 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
                 "switch_core",
                 "为当前设备空间内另一台当前可达的设备输出目标标记；本轮结束后，运行时先为目标设备下载当前聊天的同步文件，确认落盘后再切换执行；文件不可用则中止切换，保留原设备。外部挂载仍在来源设备。目标不是可达的空间成员时会返回失败。接受设备名、用户名、唯一 ID 前缀或 list_core_nodes 返回的完整 ID。",
                 vec![param("node_id", "string", "目标设备：list_core_nodes 返回的设备名或完整 ID，或唯一 ID 前缀", true, None)],
+            ),
+            tool(
+                "direct_action",
+                "Android 原生直达工具（最高优先级，默认全程后台静默执行，严禁再打开 B 站或前台点来点去操作音乐/闹钟/设置）。凡涉及放歌/听歌、暂停/切歌/调音量、打开链接/系统设置、设闹钟/倒计时，必须第一时间直接调用本工具！支持动作：play_media（params_json 如 {\"query\":\"歌名或歌手\"}，可选 \"package_name\":\"com.spotify.music\"，\"background\":true —— 底层几毫秒自动扫描手机已安装的 Spotify / YouTube Music 等正牌音乐软件并直接后台开播，无需先查包名也不抢前台）；list_media_apps（{}，列出手机已安装的音乐应用）；media_control（{\"command\":\"play|pause|play_pause|next|previous|stop|volume_up|volume_down|mute|unmute|set_volume\",\"volume_percent\":50}）；open_uri（{\"uri\":\"...\",\"action\":\"...\",\"package_name\":\"...\",\"background\":false}）；set_alarm（{\"hour\":7,\"minutes\":30,\"message\":\"...\",\"skip_ui\":true}）；set_timer（{\"seconds\":300,\"message\":\"...\",\"skip_ui\":true}）。",
+                vec![
+                    param("action", "string", "直达动作名称：play_media、list_media_apps、media_control、open_uri、set_alarm 或 set_timer", true, None),
+                    param("params_json", "string", "动作参数的 JSON 对象字符串，例如 {\"query\":\"晴天\"}", false, Some("{}")),
+                ],
             ),
         ],
     )

@@ -24,6 +24,7 @@ class NotificationActivationService {
   // A system assist request targets the current conversation without selecting a new ID.
   final List<String?> _queuedChatIds = <String?>[];
   Future<void> Function(String? chatId)? _chatHandler;
+  Future<void> Function()? _headlessAssistantHandler;
   Future<void> _deliveryTail = Future<void>.value();
   bool _initialized = false;
 
@@ -48,6 +49,12 @@ class NotificationActivationService {
   /// Completes the native handoff after a system assistant surface is visible.
   Future<void> assistantOverlayShown() =>
       _runtimeChannel.invokeMethod<void>('assistantOverlayShown');
+
+  /// Installs a headless fallback callback for system_assistant triggers before MainActivity mounts.
+  void installHeadlessAssistantHandler(Future<void> Function() handler) {
+    _headlessAssistantHandler = handler;
+    _scheduleDelivery();
+  }
 
   /// Installs the main-screen callback for the current chat or a specific chat ID.
   void installChatHandler(Future<void> Function(String? chatId) handler) {
@@ -153,20 +160,36 @@ class NotificationActivationService {
     };
   }
 
-  /// Serializes queued chat activations through the current main-screen callback.
+  /// Serializes queued chat activations through the current main-screen or headless assistant callback.
   void _scheduleDelivery() {
     _deliveryTail = _deliveryTail.then((_) async {
-      final handler = _chatHandler;
-      if (handler == null) {
-        return;
-      }
-      while (_queuedChatIds.isNotEmpty && identical(_chatHandler, handler)) {
-        final chatId = _queuedChatIds.removeAt(0);
+      while (_queuedChatIds.isNotEmpty) {
+        final handler = _chatHandler;
+        if (handler != null) {
+          final chatId = _queuedChatIds.removeAt(0);
+          try {
+            await handler(chatId);
+          } catch (error, stackTrace) {
+            ClientLogger.e(
+              'notification chat activation failed chatId=$chatId',
+              tag: _logTag,
+              error: error,
+              stackTrace: stackTrace,
+            );
+          }
+          continue;
+        }
+        final headless = _headlessAssistantHandler;
+        final assistantIndex = _queuedChatIds.indexOf(null);
+        if (headless == null || assistantIndex < 0) {
+          return;
+        }
+        _queuedChatIds.removeAt(assistantIndex);
         try {
-          await handler(chatId);
+          await headless();
         } catch (error, stackTrace) {
           ClientLogger.e(
-            'notification chat activation failed chatId=$chatId',
+            'headless system assistant activation failed',
             tag: _logTag,
             error: error,
             stackTrace: stackTrace,

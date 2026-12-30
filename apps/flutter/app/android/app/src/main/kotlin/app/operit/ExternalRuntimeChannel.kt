@@ -7,7 +7,7 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 /** Connects a module window to Root-owned state without starting an application Core. */
-class ExternalRuntimeChannel(private val activity: MainActivity, private val host: AndroidRuntimeHost) {
+class ExternalRuntimeChannel(private val hostContext: OperitHostContext, private val host: AndroidRuntimeHost) {
     private var deployment: JSONObject? = null
 
     /** Reads the endpoint published by the module into this application's private sandbox. */
@@ -15,7 +15,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
     private fun endpoint(): JSONObject {
         val existing = deployment
         if (existing != null) return existing
-        val file = File(activity.filesDir, "host-runtime/client.json")
+        val file = File(hostContext.appContext.filesDir, "host-runtime/client.json")
         check(file.isFile) { "Module is not ready: the private client endpoint is missing" }
         val value = JSONObject(file.readText())
         check(value.getInt("protocol") == 2) { "Incompatible module protocol" }
@@ -72,18 +72,18 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
                     "localRuntimeStoragePaths" -> paths(call)
                     "setLocalRuntimeStorage" -> { paths(call); null }
                     "startLocalCoreService" -> { endpoint(); null }
-                    "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to activity.getString(app.operit.R.string.operit_runtime_connecting))
+                    "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to hostContext.appContext.getString(app.operit.R.string.operit_runtime_connecting))
                     "hostEventScheduleFailures" -> emptyList<Any>()
                     "switchRuntimeIdentity" -> "{\"ok\":true,\"restartRequired\":true}"
                     "restartApplication", "terminateApplication" -> {
-                        activity.runOnUiThread { activity.finishAndRemoveTask(); Process.killProcess(Process.myPid()) }
+                        hostContext.runOnUiThread { hostContext.liveActivity()?.finishAndRemoveTask(); Process.killProcess(Process.myPid()) }
                         null
                     }
                     else -> error("Unknown module lifecycle operation")
                 }
-                activity.runOnUiThread { result.success(response) }
+                hostContext.runOnUiThread { result.success(response) }
             } catch (error: Throwable) {
-                activity.runOnUiThread { result.error("MODULE_RUNTIME_ERROR", error.message, null) }
+                hostContext.runOnUiThread { result.error("MODULE_RUNTIME_ERROR", error.message, null) }
             }
         }
         return true

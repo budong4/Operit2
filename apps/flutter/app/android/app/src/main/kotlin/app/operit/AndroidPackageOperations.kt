@@ -18,12 +18,13 @@ import org.json.JSONObject
 
 /** Android package operations invoked through the owner interaction channel. */
 internal class AndroidPackageOperations(
-    private val context: Activity,
+    private val hostContext: OperitHostContext,
     private val uiServer: AndroidUiServer,
     private val uiAutomation: AndroidUiAutomation,
 ) {
+    private val context: Context = hostContext.appContext
     private val pm = context.packageManager
-    private val uninstaller = AndroidAppUninstaller(context)
+    private val uninstaller = AndroidAppUninstaller(hostContext)
 
     /** Executes one package operation and returns its verified outcome. */
     fun execute(operation: String, params: JSONObject): JSONObject = when (operation) {

@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /** Reads a fresh Android location after explicit runtime permission authorization. */
-class AndroidLocationReader(private val activity: MainActivity) {
+class AndroidLocationReader(private val hostContext: OperitHostContext) {
+    private val appContext get() = hostContext.appContext
     private val permissionLock = Any()
     private var permissionLatch: CountDownLatch? = null
 
@@ -33,21 +34,22 @@ class AndroidLocationReader(private val activity: MainActivity) {
     private fun authorize(highAccuracy: Boolean) {
         val required = if (highAccuracy) Manifest.permission.ACCESS_FINE_LOCATION
             else Manifest.permission.ACCESS_COARSE_LOCATION
-        if (ContextCompat.checkSelfPermission(activity, required) == PackageManager.PERMISSION_GRANTED) return
+        if (ContextCompat.checkSelfPermission(appContext, required) == PackageManager.PERMISSION_GRANTED) return
+        val active = hostContext.requireActivity("Open Operit to grant Android location permission")
         val latch = CountDownLatch(1)
         synchronized(permissionLock) {
             check(permissionLatch == null) { "A location permission request is already active" }
             permissionLatch = latch
         }
         try {
-            activity.runOnUiThread {
-                activity.requestPermissions(arrayOf(
+            hostContext.runOnUiThread {
+                active.requestPermissions(arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ), PERMISSION_REQUEST_CODE)
             }
             check(latch.await(60, TimeUnit.SECONDS)) { "Location permission request timed out" }
-            check(ContextCompat.checkSelfPermission(activity, required) == PackageManager.PERMISSION_GRANTED) {
+            check(ContextCompat.checkSelfPermission(appContext, required) == PackageManager.PERMISSION_GRANTED) {
                 "The requested location precision was not authorized"
             }
         } finally {
@@ -62,7 +64,7 @@ class AndroidLocationReader(private val activity: MainActivity) {
         val highAccuracy = params.getBoolean("highAccuracy")
         val includeAddress = params.getBoolean("includeAddress")
         authorize(highAccuracy)
-        val manager = activity.getSystemService(LocationManager::class.java)
+        val manager = appContext.getSystemService(LocationManager::class.java)
             ?: error("Android LocationManager is unavailable")
         val provider = if (highAccuracy) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
         check(manager.isProviderEnabled(provider)) { "The requested location provider is disabled: $provider" }
@@ -71,7 +73,7 @@ class AndroidLocationReader(private val activity: MainActivity) {
         var fix: Location? = null
         try {
             LocationManagerCompat.getCurrentLocation(manager, provider, cancellation,
-                ContextCompat.getMainExecutor(activity)) { location ->
+                ContextCompat.getMainExecutor(appContext)) { location ->
                 fix = location
                 completed.countDown()
             }
@@ -79,7 +81,7 @@ class AndroidLocationReader(private val activity: MainActivity) {
             val location = fix ?: error("The location provider did not return a current position")
             val address = if (includeAddress) {
                 check(Geocoder.isPresent()) { "Android reverse geocoding is unavailable" }
-                val addresses = Geocoder(activity, Locale.getDefault()).getFromLocation(
+                val addresses = Geocoder(appContext, Locale.getDefault()).getFromLocation(
                     location.latitude, location.longitude, 1)
                 check(!addresses.isNullOrEmpty()) { "No address was returned for the current position" }
                 addresses[0]

@@ -1,25 +1,36 @@
 package app.operit
 
-import android.app.Activity
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.media.browse.MediaBrowser
+import android.media.session.MediaController
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.view.KeyEvent
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Executes native Android direct actions (media intents, playback keys, deep links, alarms) without UI clicking. */
+/** Executes native Android direct actions (media browser IPC, media intents, playback keys, deep links, alarms) without UI clicking. */
 internal class AndroidDirectActions(
-    private val context: Activity,
+    context: Context,
     private val uiServer: AndroidUiServer,
 ) {
+    private val context: Context = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private companion object {
         private const val MEDIA_BROWSER_ACTION = "android.media.browse.MediaBrowserService"
         private val PREFERRED_MUSIC_PACKAGES = listOf(
@@ -42,8 +53,8 @@ internal class AndroidDirectActions(
         )
     }
 
-    private val pm = context.packageManager
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val pm = this.context.packageManager
+    private val audioManager = this.context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private data class MediaAppRecord(
         val packageName: String,
@@ -52,6 +63,7 @@ internal class AndroidDirectActions(
         val supportsMediaBrowser: Boolean,
         val launchable: Boolean,
         val directPlayComponent: String?,
+        val mediaBrowserComponent: String?,
     )
 
     /** Routes one structured direct action to its native Android handler. */
@@ -65,7 +77,7 @@ internal class AndroidDirectActions(
         else -> throw IllegalArgumentException("Unsupported Android direct action: $action")
     }
 
-    /** Discovers installed music/media players and whether they accept direct search-and-play intents. */
+    /** Discovers installed music/media players and whether they accept direct search-and-play intents or MediaBrowser IPC. */
     private fun discoverMediaApps(): List<MediaAppRecord> {
         val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
         val directHandlers = linkedMapOf<String, String>()
@@ -75,9 +87,13 @@ internal class AndroidDirectActions(
                 ComponentName(activity.packageName, activity.name).flattenToString()
             }
         }
-        val browserPackages = pm.queryIntentServices(Intent(MEDIA_BROWSER_ACTION), 0)
-            .mapNotNull { it.serviceInfo?.packageName }
-            .toHashSet()
+        val browserHandlers = linkedMapOf<String, String>()
+        for (info in pm.queryIntentServices(Intent(MEDIA_BROWSER_ACTION), 0)) {
+            val service = info.serviceInfo ?: continue
+            browserHandlers.getOrPut(service.packageName) {
+                ComponentName(service.packageName, service.name).flattenToString()
+            }
+        }
         val musicCategoryPackages = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC),
             0,
@@ -96,14 +112,16 @@ internal class AndroidDirectActions(
                 .getOrNull()?.takeIf { it.isNotEmpty() } ?: pkg
             val launchable = pm.getLaunchIntentForPackage(pkg) != null
             val directComponent = directHandlers[pkg]
-            if (directComponent == null && !launchable) return@mapNotNull null
+            val browserComponent = browserHandlers[pkg]
+            if (directComponent == null && browserComponent == null && !launchable) return@mapNotNull null
             MediaAppRecord(
                 packageName = pkg,
                 appName = label,
-                supportsDirectPlay = directComponent != null,
-                supportsMediaBrowser = pkg in browserPackages,
+                supportsDirectPlay = directComponent != null || browserComponent != null,
+                supportsMediaBrowser = browserComponent != null,
                 launchable = launchable,
                 directPlayComponent = directComponent,
+                mediaBrowserComponent = browserComponent,
             )
         }.sortedWith(
             compareBy<MediaAppRecord>(
@@ -147,7 +165,7 @@ internal class AndroidDirectActions(
             .put("recommendedPackage", apps.firstOrNull { it.supportsDirectPlay }?.packageName ?: JSONObject.NULL)
     }
 
-    /** Plays or searches music in an installed media app, using a headless virtual display when privileged. */
+    /** Plays or searches music in an installed media app via pure MediaBrowser IPC first, then headless virtual display. */
     private fun playMedia(params: JSONObject): JSONObject {
         val query = params.optString("query", "").trim()
         val artist = params.optString("artist", "").trim()
@@ -164,25 +182,32 @@ internal class AndroidDirectActions(
                         ?: throw IllegalArgumentException("Requested media app is not installed: $requestedPackage")
                     val label = runCatching { pm.getApplicationLabel(info)?.toString()?.trim() }
                         .getOrNull()?.takeIf { it.isNotEmpty() } ?: requestedPackage
-                    val resolved = pm.queryIntentActivities(
+                    val resolvedActivity = pm.queryIntentActivities(
                         Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(requestedPackage),
                         PackageManager.MATCH_DEFAULT_ONLY,
                     ).firstOrNull()?.activityInfo?.let {
                         ComponentName(it.packageName, it.name).flattenToString()
                     }
+                    val resolvedBrowser = pm.queryIntentServices(
+                        Intent(MEDIA_BROWSER_ACTION).setPackage(requestedPackage),
+                        0,
+                    ).firstOrNull()?.serviceInfo?.let {
+                        ComponentName(it.packageName, it.name).flattenToString()
+                    }
                     MediaAppRecord(
                         packageName = requestedPackage,
                         appName = label,
-                        supportsDirectPlay = resolved != null,
-                        supportsMediaBrowser = false,
+                        supportsDirectPlay = resolvedActivity != null || resolvedBrowser != null,
+                        supportsMediaBrowser = resolvedBrowser != null,
                         launchable = pm.getLaunchIntentForPackage(requestedPackage) != null,
-                        directPlayComponent = resolved,
+                        directPlayComponent = resolvedActivity,
+                        mediaBrowserComponent = resolvedBrowser,
                     )
                 }
         } else {
             discovered.firstOrNull { it.supportsDirectPlay }
                 ?: throw IllegalStateException(
-                    "No installed media app declares Android MEDIA_PLAY_FROM_SEARCH support. " +
+                    "No installed media app declares Android MEDIA_PLAY_FROM_SEARCH or MediaBrowser support. " +
                         "Discovered media apps: ${discovered.joinToString { "${it.appName} (${it.packageName})" }}",
                 )
         }
@@ -203,6 +228,39 @@ internal class AndroidDirectActions(
             else -> "vnd.android.cursor.item/*"
         }
 
+        val wasActive = audioManager.isMusicActive
+
+        // Tier 1: Pure service-to-service MediaBrowser + MediaController IPC (zero Activity, zero virtual display).
+        var mediaBrowserError: String? = null
+        if (background && selected.mediaBrowserComponent != null) {
+            val (dispatched, reason) = tryPlayViaMediaBrowser(
+                componentName = selected.mediaBrowserComponent,
+                query = effectiveQuery,
+                artist = artist,
+                title = title,
+                album = album,
+                focus = focus,
+            )
+            if (dispatched) {
+                val audioActive = waitForAudioActive(if (wasActive) 800L else 2200L)
+                if (audioActive || selected.directPlayComponent == null) {
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("packageName", selected.packageName)
+                        .put("appName", selected.appName)
+                        .put("query", effectiveQuery)
+                        .put("executionMode", "background_media_browser")
+                        .put("backgroundFallbackReason", JSONObject.NULL)
+                        .put("audioActive", audioActive)
+                        .put("availableMediaApps", serializeMediaApps(discovered))
+                }
+                mediaBrowserError = "MediaBrowser accepted command but audio did not start within timeout"
+            } else {
+                mediaBrowserError = reason
+            }
+        }
+
+        // Tier 2: MEDIA_PLAY_FROM_SEARCH on headless virtual display (never hijacks Display 0 when privileged).
         val extras = JSONObject()
             .put(SearchManager.QUERY, effectiveQuery)
             .put(MediaStore.EXTRA_MEDIA_FOCUS, focus)
@@ -212,12 +270,12 @@ internal class AndroidDirectActions(
 
         val directComponent = selected.directPlayComponent
             ?: throw IllegalStateException(
-                "${selected.appName} (${selected.packageName}) does not handle MEDIA_PLAY_FROM_SEARCH directly. " +
-                    "Direct-play capable apps installed: " +
+                "${selected.appName} (${selected.packageName}) could not start playback directly" +
+                    (mediaBrowserError?.let { " ($it)" } ?: "") +
+                    ". Direct-play capable apps installed: " +
                     discovered.filter { it.supportsDirectPlay }.joinToString { "${it.appName} (${it.packageName})" },
             )
 
-        val wasActive = audioManager.isMusicActive
         val (executionMode, backgroundFallbackReason) = dispatchIntent(
             action = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH,
             uri = null,
@@ -227,8 +285,8 @@ internal class AndroidDirectActions(
             background = background,
         )
 
-        var audioActive = waitForAudioActive(if (wasActive) 600L else 2000L)
-        if (!audioActive && effectiveQuery.isEmpty()) {
+        var audioActive = waitForAudioActive(if (wasActive) 800L else 2600L)
+        if (!audioActive) {
             dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
             audioActive = waitForAudioActive(1000L)
         }
@@ -239,9 +297,84 @@ internal class AndroidDirectActions(
             .put("appName", selected.appName)
             .put("query", effectiveQuery)
             .put("executionMode", executionMode)
-            .put("backgroundFallbackReason", backgroundFallbackReason ?: JSONObject.NULL)
+            .put("backgroundFallbackReason", backgroundFallbackReason ?: mediaBrowserError ?: JSONObject.NULL)
             .put("audioActive", audioActive)
             .put("availableMediaApps", serializeMediaApps(discovered))
+    }
+
+    /** Connects to a player's MediaBrowserService and invokes MediaController.TransportControls.playFromSearch(). */
+    private fun tryPlayViaMediaBrowser(
+        componentName: String,
+        query: String,
+        artist: String,
+        title: String,
+        album: String,
+        focus: String,
+    ): Pair<Boolean, String?> {
+        val component = ComponentName.unflattenFromString(componentName)
+            ?: return false to "Invalid MediaBrowser component: $componentName"
+        val done = CountDownLatch(1)
+        val success = AtomicBoolean(false)
+        val errorRef = AtomicReference<String?>(null)
+        val browserRef = AtomicReference<MediaBrowser?>(null)
+
+        val extras = Bundle().apply {
+            putString(SearchManager.QUERY, query)
+            putString(MediaStore.EXTRA_MEDIA_FOCUS, focus)
+            if (artist.isNotEmpty()) putString(MediaStore.EXTRA_MEDIA_ARTIST, artist)
+            if (title.isNotEmpty()) putString(MediaStore.EXTRA_MEDIA_TITLE, title)
+            if (album.isNotEmpty()) putString(MediaStore.EXTRA_MEDIA_ALBUM, album)
+        }
+
+        mainHandler.post {
+            try {
+                lateinit var browser: MediaBrowser
+                val callback = object : MediaBrowser.ConnectionCallback() {
+                    override fun onConnected() {
+                        try {
+                            val token = browser.sessionToken
+                            val controller = MediaController(context, token)
+                            if (query.isNotEmpty()) {
+                                controller.transportControls.playFromSearch(query, extras)
+                            } else {
+                                controller.transportControls.play()
+                            }
+                            success.set(true)
+                        } catch (error: Throwable) {
+                            errorRef.set(error.message ?: error.toString())
+                        } finally {
+                            done.countDown()
+                        }
+                    }
+
+                    override fun onConnectionFailed() {
+                        errorRef.set("MediaBrowserService rejected connection ($componentName)")
+                        done.countDown()
+                    }
+
+                    override fun onConnectionSuspended() {
+                        errorRef.compareAndSet(null, "MediaBrowserService suspended ($componentName)")
+                        done.countDown()
+                    }
+                }
+                browser = MediaBrowser(context, component, callback, null)
+                browserRef.set(browser)
+                browser.connect()
+            } catch (error: Throwable) {
+                errorRef.set(error.message ?: error.toString())
+                done.countDown()
+            }
+        }
+
+        val completed = runCatching { done.await(2200L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!completed) {
+            errorRef.compareAndSet(null, "MediaBrowserService connection timed out ($componentName)")
+        }
+        // Keep the connection alive briefly if playback command was dispatched, then disconnect cleanly.
+        mainHandler.postDelayed({
+            runCatching { browserRef.get()?.disconnect() }
+        }, if (success.get()) 3000L else 0L)
+        return success.get() to errorRef.get()
     }
 
     /** Controls system media transport keys and music volume entirely in the background. */

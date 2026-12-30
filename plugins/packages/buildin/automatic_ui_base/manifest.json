@@ -8,8 +8,8 @@
   "public_api": "src/api.ts",
   "display_name": { "zh": "UI 自动化", "en": "UI Automation", "ru": "Управление интерфейсом"},
   "description": {
-    "zh": "在主对话中说出任务，自动选择快速流式或普通串行操作。侧边栏显示当前模式、模型和可用情况。",
-    "en": "Lets the AI read and operate device interfaces with an activity overlay. complete_ui_operation releases hosted screens, viewing windows and the overlay.", "ru": "Позволяет ИИ читать экран устройства и взаимодействовать с элементами интерфейса. После завершения закрываются открытые экраны, окна просмотра и индикатор действий."
+    "zh": "仅用于需要点按屏幕界面的复杂任务（如微信发消息/操作第三方 App 界面）。放歌、切歌、调音量、设闹钟、倒计时或打开链接必须优先直接调用顶层 direct_action 工具后台完成，切勿用本包打开 B 站或音乐 App 前台点击。",
+    "en": "Use only for tasks that genuinely require clicking app UI (such as messaging in WeChat). For music playback, media/volume control, alarms, timers, or deep links, ALWAYS use the top-level direct_action tool in the background instead of launching apps and clicking UI.", "ru": "Позволяет ИИ читать экран устройства и взаимодействовать с элементами интерфейса. Для музыки, будильников и прямых ссылок сначала используйте direct_action."
   },
   "logo": "package_logo",
   "enabled_by_default": false,

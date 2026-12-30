@@ -12,7 +12,7 @@ import java.io.InputStream
 import java.util.UUID
 
 /** Owns files received through Android sharing and document-open intents. */
-class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryMessenger) {
+class IncomingFileChannel(private val hostContext: OperitHostContext, messenger: BinaryMessenger) {
     private data class Input(val file: File, var stream: InputStream? = null)
     private val channel = MethodChannel(messenger, "operit/incoming_files")
     private val worker = HostTaskExecutor(serial = true)
@@ -54,10 +54,10 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
                     }
                     val name = displayName(uri)
                     val token = UUID.randomUUID().toString()
-                    val file = File(activity.cacheDir, "incoming-files/$token")
+                    val file = File(hostContext.appContext.cacheDir, "incoming-files/$token")
                     check(file.parentFile!!.mkdirs() || file.parentFile!!.isDirectory)
                     try {
-                        val source = activity.contentResolver.openInputStream(uri)
+                        val source = hostContext.appContext.contentResolver.openInputStream(uri)
                             ?: error("Unable to open shared file: $name")
                         source.use { input -> file.outputStream().use { input.copyTo(it, 1024 * 1024) } }
                         check(!closed) { "Incoming file receiver closed" }
@@ -69,10 +69,10 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
                         throw error
                     }
                 } catch (error: Exception) {
-                    activity.runOnUiThread { emitError(error.message ?: error.javaClass.simpleName) }
+                    hostContext.runOnUiThread { emitError(error.message ?: error.javaClass.simpleName) }
                 }
             }
-            activity.runOnUiThread {
+            hostContext.runOnUiThread {
                 if (!closed && files.isNotEmpty()) {
                     if (ready) channel.invokeMethod("files", files) else pending.add(files)
                 }
@@ -83,7 +83,7 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
     /** Reads authoritative names from content providers and file URLs. */
     private fun displayName(uri: Uri): String {
         if (uri.scheme == "file") return File(requireNotNull(uri.path)).name
-        activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null).use { cursor ->
+        hostContext.appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null).use { cursor ->
             check(cursor != null && cursor.moveToFirst()) { "Shared file metadata is unavailable" }
             val name = cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
             require(!name.isNullOrBlank()) { "Shared file has no filename" }
@@ -137,9 +137,9 @@ class IncomingFileChannel(private val activity: MainActivity, messenger: BinaryM
                         null
                     }
                 }
-                activity.runOnUiThread { result.success(value) }
+                hostContext.runOnUiThread { result.success(value) }
             } catch (error: Exception) {
-                activity.runOnUiThread { result.error("INCOMING_FILE_FAILED", error.message, null) }
+                hostContext.runOnUiThread { result.error("INCOMING_FILE_FAILED", error.message, null) }
             }
         }
     }
